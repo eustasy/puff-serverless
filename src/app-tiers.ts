@@ -3,6 +3,7 @@
 // `billing_pricing`; who is on it is in `app_assignments`.
 
 import { validateLicenseName } from "./utilities/app-validation.js"
+import { dbError } from "./utilities/db-error.js"
 import { Rollback, runInTransaction } from "./utilities/transaction.js"
 
 /**
@@ -23,11 +24,6 @@ export interface TierInput {
   kind: TierKind
   /** Starting pool size for each organisation. Floating tiers only. */
   default_pool: number | null
-}
-
-function dbError(label: string, message: string, error: unknown): { error: true; message: string; details: string; status: 500 } {
-  console.error(`Error in ${label}:`, error)
-  return { error: true, message, details: error instanceof Error ? error.message : String(error), status: 500 }
 }
 
 /** All tiers an app sells, by name. */

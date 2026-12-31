@@ -6,6 +6,7 @@
 import { setKeyValue } from "./app-keyvalues.js"
 import { LICENSE_PERMS_PREFIX } from "./apps.js"
 import { validateLicenseName } from "./utilities/app-validation.js"
+import { dbError } from "./utilities/db-error.js"
 
 /** Adds or relabels a permission. */
 export async function setAppPermission(
@@ -29,12 +30,6 @@ export async function removeAppPermission(dbClient: DbClient, app_uuid: string, 
     ])
     return rowCount ? { success: true, status: 200 } : { success: false, message: "Permission not found.", status: 404 }
   } catch (error) {
-    console.error("Error in removeAppPermission:", error)
-    return {
-      error: true,
-      message: "Could not remove the permission.",
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
+    return dbError("removeAppPermission", "Could not remove the permission.", error)
   }
 }

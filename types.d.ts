@@ -239,6 +239,20 @@ declare global {
     default_pool: number | null
   }
 
+  // Exactly one of `group_name`, `team_uuid` and `user_uuid` is set.
+  interface AppAssignmentRow {
+    app_assignment_uuid: string
+    org_uuid: string
+    app_uuid: string
+    tier: string
+    group_name: "everyone" | "owner" | "admin" | "member" | "billing" | "guest" | null
+    team_uuid: string | null
+    user_uuid: string | null
+    grantee_id: string
+    added_by: string | null
+    added_at: Date
+  }
+
   // `secret_value` is deliberately absent: only src/app-secrets.ts reads it.
   interface AppSecretRow {
     app_secret_uuid: string

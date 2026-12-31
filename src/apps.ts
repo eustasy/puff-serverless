@@ -6,6 +6,7 @@
 // Client secrets live in `app_secrets` — see src/app-secrets.ts.
 
 import { generateAppSecret, insertAppSecret, matchAppSecret } from "./app-secrets.js"
+import { dbError } from "./utilities/db-error.js"
 import { runInTransaction } from "./utilities/transaction.js"
 
 /**
@@ -206,11 +207,6 @@ async function updateAppRow(dbClient: DbClient, label: string, sql: string, valu
   } catch (error) {
     return dbError(label, "Could not update the app.", error)
   }
-}
-
-function dbError(label: string, message: string, error: unknown): { error: true; message: string; details: string; status: 500 } {
-  console.error(`Error in ${label}:`, error)
-  return { error: true, message, details: error instanceof Error ? error.message : String(error), status: 500 }
 }
 
 /**
