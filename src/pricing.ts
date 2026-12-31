@@ -38,9 +38,36 @@ export function costOf(bands: PriceBand[], quantity: number): number {
   return toWhole(total)
 }
 
+/** The same, or null when the bands do not cover that many. */
+export function costOrNull(bands: PriceBand[], quantity: number): number | null {
+  try {
+    return costOf(bands, quantity)
+  } catch {
+    return null
+  }
+}
+
+const digitsOf = (currency: string): number =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency: currency.toUpperCase() }).resolvedOptions().maximumFractionDigits ?? 2
+
+/** Reads an amount as people type it, e.g. `150.50`, in minor units. Null when it is not one. */
+export function parseMoney(raw: string, currency: string): number | null {
+  const digits = digitsOf(currency)
+  const match = /^(\d{1,9})(?:\.(\d+))?$/.exec(raw.trim())
+  const fraction = match?.[2] ?? ""
+  if (!match || fraction.length > digits) return null
+  return Number(match[1]! + fraction.padEnd(digits, "0"))
+}
+
+/** The opposite of {@link parseMoney}, for a form field. */
+export function moneyInput(cents: number, currency: string): string {
+  const digits = digitsOf(currency)
+  return (cents / 10 ** digits).toFixed(digits)
+}
+
 function money(minorUnits: number, currency: string, extraDigits: number): string {
   const options = { style: "currency", currency: currency.toUpperCase() } as const
-  const digits = new Intl.NumberFormat("en-US", options).resolvedOptions().maximumFractionDigits ?? 2
+  const digits = digitsOf(currency)
   return new Intl.NumberFormat("en-US", { ...options, maximumFractionDigits: digits + extraDigits }).format(minorUnits / 10 ** digits)
 }
 

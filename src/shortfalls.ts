@@ -9,7 +9,7 @@ import { ENTITLED_STATUSES, getSubscriptionForApp, listPricing } from "./billing
 import { emit } from "./hooks/dispatch.js"
 import { EVENTS } from "./hooks/events.js"
 import { sendUnderLicensedEmail } from "./mailer.js"
-import { costOf } from "./pricing.js"
+import { costOrNull } from "./pricing.js"
 import { quantitiesInUse } from "./seats.js"
 import { dbError } from "./utilities/db-error.js"
 
@@ -32,12 +32,9 @@ interface Standing {
 
 function extraCost(price: BillingPricingRow | undefined, accepted: number, in_use: number): Shortfall["extra"] {
   if (!price) return null
-  try {
-    const cents = costOf(price.price_bands, in_use) - costOf(price.price_bands, accepted)
-    return { cents, currency: price.currency, interval: price.billing_interval }
-  } catch {
-    return null
-  }
+  const now = costOrNull(price.price_bands, accepted)
+  const then = costOrNull(price.price_bands, in_use)
+  return now === null || then === null ? null : { cents: then - now, currency: price.currency, interval: price.billing_interval }
 }
 
 /** Null when the organisation has no live subscription to the app. */

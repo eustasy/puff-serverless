@@ -45,7 +45,12 @@ function dbWith(state: State = {}): FakeDb {
     .on(/INSERT INTO app_budgets/, { rowCount: 1 })
     .on(/UPDATE app_budgets SET (warned_at|limit_reached_at) = \$/, { rows: (state.claimed ?? true) ? [{ app_uuid: "a1" }] : [] })
     .on(/UPDATE app_budgets/, { rowCount: 1 })
-    .on(/FROM app_budgets b/, { rows: [{ org_uuid: "bad", ...app }, { org_uuid: "o1", ...app }] })
+    .on(/FROM app_budgets b/, {
+      rows: [
+        { org_uuid: "bad", ...app },
+        { org_uuid: "o1", ...app },
+      ],
+    })
     .on(/FROM app_budgets/, { rows: budget ? [{ budget_month: "2027-01-01", warn_cents: null, limit_cents: null, ...budget }] : [] })
     .on(/FROM subscriptions s/, {
       rows:
@@ -163,7 +168,9 @@ describe("projectedCost and budgetFor", () => {
   it("adds up every metric as if today's levels were kept", async () => {
     const db = dbWith({ meters: [calls, storage], use: { api_calls: "100", storage_gb: "200" }, billed: "7" })
     expect(await projectedCost(db.client, app, "o1", first)).toEqual({ success: true, cents: 5007, status: 200 })
-    expect(await projectedCost(dbWith({ status: "trialing", use: { storage_gb: "2" } }).client, app, "o1", first)).toMatchObject({ cents: 0 })
+    expect(await projectedCost(dbWith({ status: "trialing", use: { storage_gb: "2" } }).client, app, "o1", first)).toMatchObject({
+      cents: 0,
+    })
     expect((await projectedCost(broken().client, app, "o1")).status).toBe(500)
   })
 
@@ -236,7 +243,11 @@ describe("sendBudgetWarnings", () => {
       currency: "usd",
     })
     expect(mocks.emit).toHaveBeenCalledTimes(1)
-    expect(mocks.emit.mock.calls[0]![2]).toMatchObject({ event_type: "billing.budget.reached", target_org_uuid: "o1", target_app_uuid: "a1" })
+    expect(mocks.emit.mock.calls[0]![2]).toMatchObject({
+      event_type: "billing.budget.reached",
+      target_org_uuid: "o1",
+      target_app_uuid: "a1",
+    })
   })
 
   it("sends one email, about the limit, when both are reached", async () => {

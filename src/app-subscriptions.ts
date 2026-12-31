@@ -16,7 +16,7 @@ import {
   type ProviderSubscription,
 } from "./billing.js"
 import { listMeters } from "./metering.js"
-import { maxQuantity } from "./pricing.js"
+import { costOf, costOrNull, maxQuantity } from "./pricing.js"
 import { dbError } from "./utilities/db-error.js"
 
 /** The lines of a subscription, by tier. */
@@ -95,23 +95,27 @@ function quantityProblem(tier: AppTierRow, price: BillingPricingRow | undefined,
 
 const refused = (message: string, status: number) => ({ success: false, message, status }) as const
 
+export interface CheckoutQuote {
+  lines: { tier: string; label: string; priceId: string; quantity: number; cents: number }[]
+  /** The total for each period, before tax. */
+  cents: number
+  currency: string
+  interval: "month" | "year"
+  trialDays: number | null
+}
+
+interface CheckoutInput {
+  org_uuid: string
+  app: { app_uuid: string; app_default_trial_days: number | null }
+  quantities: Record<string, number>
+}
+
 /**
- * Starts a provider-hosted checkout with one line for each tier on the access
- * list. The subscription is stored later, by the webhook. An organisation can
- * subscribe again once an earlier subscription has ended, without another trial.
+ * Works out what subscribing would cost, with one line for each tier on the
+ * access list, or why the organisation cannot. It can subscribe again once an
+ * earlier subscription has ended, without another trial.
  */
-export async function startSubscriptionCheckout(
-  dbClient: DbClient,
-  provider: BillingProvider,
-  input: {
-    org_uuid: string
-    app: { app_uuid: string; app_default_trial_days: number | null }
-    quantities: Record<string, number>
-    customerId: string
-    successUrl: string
-    cancelUrl: string
-  }
-): Promise<Envelope<{ checkoutUrl: string; sessionId: string }>> {
+export async function quoteCheckout(dbClient: DbClient, input: CheckoutInput): Promise<Envelope<CheckoutQuote>> {
   const { org_uuid, quantities } = input
   const { app_uuid } = input.app
   const existing = await getSubscriptionForApp(dbClient, org_uuid, app_uuid)
@@ -129,13 +133,14 @@ export async function startSubscriptionCheckout(
   const pricing = await listPricing(dbClient, app_uuid)
   if (!pricing.success) return pricing
 
-  const lines: { priceId: string; quantity: number }[] = []
+  const lines: CheckoutQuote["lines"] = []
   for (const tier of tiers.tiers.filter((row) => listed.includes(row.tier))) {
     const price = pricing.pricing.find((row) => row.tier === tier.tier)
     const quantity = tier.kind === "usage" ? 1 : (quantities[tier.tier] ?? Number.NaN)
     const problem = quantityProblem(tier, price, quantity, 1)
     if (!price || problem) return refused(problem ?? "No price.", 400)
-    lines.push({ priceId: price.provider_price_id, quantity })
+    const cents = costOf(price.price_bands, quantity)
+    lines.push({ tier: tier.tier, label: tier.label, priceId: price.provider_price_id, quantity, cents })
   }
 
   const trialDays = previous && previous.status !== "incomplete" ? null : input.app.app_default_trial_days
@@ -147,15 +152,27 @@ export async function startSubscriptionCheckout(
     }
   }
 
+  const { currency, billing_interval: interval } = pricing.pricing[0]!
+  return { success: true, lines, cents: lines.reduce((sum, line) => sum + line.cents, 0), currency, interval, trialDays, status: 200 }
+}
+
+/** Starts a provider-hosted checkout. The subscription is stored later, by the webhook. */
+export async function startSubscriptionCheckout(
+  dbClient: DbClient,
+  provider: BillingProvider,
+  input: CheckoutInput & { customerId: string; successUrl: string; cancelUrl: string }
+): Promise<Envelope<{ checkoutUrl: string; sessionId: string }>> {
+  const quote = await quoteCheckout(dbClient, input)
+  if (!quote.success) return quote
   let session: ProviderCheckoutSession
   try {
     session = await provider.createCheckoutSession({
       customerId: input.customerId,
-      lines,
-      trialDays,
+      lines: quote.lines.map(({ priceId, quantity }) => ({ priceId, quantity })),
+      trialDays: quote.trialDays,
       successUrl: input.successUrl,
       cancelUrl: input.cancelUrl,
-      metadata: { org_uuid, app_uuid },
+      metadata: { org_uuid: input.org_uuid, app_uuid: input.app.app_uuid },
     })
   } catch (error) {
     return providerError("startSubscriptionCheckout", error)
@@ -163,16 +180,31 @@ export async function startSubscriptionCheckout(
   return { success: true, checkoutUrl: session.url, sessionId: session.id, status: 200 }
 }
 
-/**
- * Changes the quantity of a tier an organisation pays for. The provider is
- * asked first, so nothing is accepted that it did not agree to bill. `in_use`
- * is the lowest quantity allowed.
- */
-export async function acceptQuantity(
-  dbClient: DbClient,
-  provider: BillingProvider,
-  input: { org_uuid: string; app_uuid: string; tier: string; quantity: number; in_use: number }
-): Promise<Envelope<{ previous: number }>> {
+interface QuantityInput {
+  org_uuid: string
+  app_uuid: string
+  tier: string
+  quantity: number
+  /** The lowest quantity allowed. */
+  in_use: number
+}
+
+interface QuantityQuote {
+  subscription: SubscriptionRow
+  price: BillingPricingRow
+  item: SubscriptionItemRow | undefined
+  label: string
+  /** The quantity accepted now. */
+  previous: number
+  /** What the quantity would cost each period, before tax, and what the accepted one costs now. */
+  cents: number
+  current_cents: number
+  currency: string
+  interval: "month" | "year"
+}
+
+/** Works out what paying for a quantity of a tier would cost, or why the organisation cannot. */
+export async function quoteQuantity(dbClient: DbClient, input: QuantityInput): Promise<Envelope<QuantityQuote>> {
   const { org_uuid, app_uuid, quantity, in_use } = input
   const current = await getSubscriptionForApp(dbClient, org_uuid, app_uuid)
   if (!current.success) return current
@@ -193,6 +225,36 @@ export async function acceptQuantity(
   if (!items.success) return items
   const item = items.items.find((row) => row.tier === tier.tier)
 
+  const previous = item?.accepted_quantity ?? 0
+  return {
+    success: true,
+    subscription,
+    price,
+    item,
+    label: tier.label,
+    previous,
+    cents: costOf(price.price_bands, quantity),
+    current_cents: costOrNull(price.price_bands, previous) ?? 0,
+    currency: price.currency,
+    interval: price.billing_interval,
+    status: 200,
+  }
+}
+
+/**
+ * Changes the quantity of a tier an organisation pays for. The provider is
+ * asked first, so nothing is accepted that it did not agree to bill.
+ */
+export async function acceptQuantity(
+  dbClient: DbClient,
+  provider: BillingProvider,
+  input: QuantityInput
+): Promise<Envelope<{ previous: number }>> {
+  const quote = await quoteQuantity(dbClient, input)
+  if (!quote.success) return quote
+  const { subscription, price, item, previous } = quote
+  const { tier, quantity } = input
+
   let updated: ProviderSubscription
   try {
     updated = await provider.setItemQuantity(subscription.provider_subscription_id, {
@@ -209,8 +271,8 @@ export async function acceptQuantity(
   try {
     const provider_item_id = item?.provider_item_id ?? updated.items.find((line) => line.price_id === price.provider_price_id)?.id
     // Without an item ID the webhook that follows stores the line instead.
-    if (provider_item_id) await saveItem(dbClient, subscription.subscription_uuid, { tier: tier.tier, provider_item_id, quantity })
-    return { success: true, previous: item?.accepted_quantity ?? 0, status: 200 }
+    if (provider_item_id) await saveItem(dbClient, subscription.subscription_uuid, { tier, provider_item_id, quantity })
+    return { success: true, previous, status: 200 }
   } catch (error) {
     return dbError("acceptQuantity", "The payment provider was updated, but the change could not be saved here yet.", error)
   }

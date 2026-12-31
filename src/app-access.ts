@@ -15,6 +15,8 @@ export interface AssignmentView {
   app_assignment_uuid: string
   tier: string
   type: "group" | "team" | "person"
+  /** `group:<name>`, `team:<uuid>` or `user:<uuid>`. */
+  grantee: string
   /** Not escaped. */
   label: string
   /** How many people the entry covers, including any covered by another entry too. */
@@ -193,6 +195,7 @@ export async function listAssignments(
         app_assignment_uuid: row.app_assignment_uuid,
         tier: row.tier,
         type: row.group_name ? "group" : row.team_uuid ? "team" : "person",
+        grantee: row.group_name ? `group:${row.group_name}` : row.team_uuid ? `team:${row.team_uuid}` : `user:${row.user_uuid}`,
         label: row.group_name ? groupLabel(row.group_name, row.org_name) : (row.name ?? "Unknown"),
         people: Number(row.people),
       })
@@ -200,6 +203,29 @@ export async function listAssignments(
     return { success: true, assignments, status: 200 }
   } catch (error) {
     return dbError("listAssignments", "Could not list app access.", error)
+  }
+}
+
+/** Everyone in an organisation, guests included, to choose from. Labels are not escaped. */
+export async function listPeople(
+  dbClient: DbClient,
+  org_uuid: string
+): Promise<Envelope<{ people: { user_uuid: string; label: string }[] }>> {
+  try {
+    const { rows } = await dbClient.query(
+      `SELECT DISTINCT om.user_uuid, u.user_name, e.email_address FROM organisation_members om
+         JOIN users u ON u.user_uuid = om.user_uuid
+         LEFT JOIN emails e ON e.user_uuid = om.user_uuid AND e.is_primary = TRUE
+        WHERE om.org_uuid = $1 ORDER BY u.user_name ASC, om.user_uuid ASC`,
+      [org_uuid]
+    )
+    const people = rows.map((row) => ({
+      user_uuid: row.user_uuid,
+      label: row.email_address ? `${row.user_name} (${row.email_address})` : row.user_name,
+    }))
+    return { success: true, people, status: 200 }
+  } catch (error) {
+    return dbError("listPeople", "Could not list the organisation's people.", error)
   }
 }
 

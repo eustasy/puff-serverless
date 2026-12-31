@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { costOf, describeBands, flatBands, formatMoney, type PriceBand } from "../src/pricing.js"
+import { costOf, describeBands, flatBands, formatMoney, moneyInput, parseMoney, type PriceBand } from "../src/pricing.js"
 
 const tiered: PriceBand[] = [
   { up_to: 10, unit_cents: "1000", flat_cents: "0" },
@@ -61,5 +61,26 @@ describe("display", () => {
         "usd"
       )
     ).toBe("1: $5.00 fixed; over 1: $0.0025 each")
+  })
+})
+
+describe("parseMoney and moneyInput", () => {
+  it.each([
+    ["150", "usd", 15000],
+    ["150.5", "usd", 15050],
+    ["0.05", "usd", 5],
+    ["150", "jpy", 150],
+    ["150.5", "jpy", null],
+    ["1.555", "usd", null],
+    ["-1", "usd", null],
+    ["1e3", "usd", null],
+    ["", "usd", null],
+  ])("reads %j %s as %s", (raw, currency, expected) => {
+    expect(parseMoney(raw, currency)).toBe(expected)
+  })
+
+  it("writes an amount back for editing", () => {
+    expect(moneyInput(15050, "usd")).toBe("150.50")
+    expect(moneyInput(150, "jpy")).toBe("150")
   })
 })

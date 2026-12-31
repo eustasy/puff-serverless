@@ -66,7 +66,8 @@ export const onRequestPost: Handler<"org_uuid" | "subscription_uuid"> = async (c
 
   return resultPositive(
     immediately ? "Subscription cancelled immediately." : "Subscription will cancel at the end of the current billing period.",
-    200
+    200,
+    { "HX-Trigger": "billingChanged" }
   )
 }
 

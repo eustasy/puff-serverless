@@ -3,6 +3,7 @@
 // `billing_pricing`; who is on it is in `app_assignments`.
 
 import { validateLicenseName } from "./utilities/app-validation.js"
+import type { PriceBand } from "./pricing.js"
 import { dbError } from "./utilities/db-error.js"
 import { Rollback, runInTransaction } from "./utilities/transaction.js"
 
@@ -24,6 +25,31 @@ export interface TierInput {
   kind: TierKind
   /** Starting pool size for each organisation. Floating tiers only. */
   default_pool: number | null
+}
+
+export interface TierPrice {
+  app_uuid: string
+  tier: string
+  /** Not escaped. */
+  label: string
+  /** Null, like the two below, for a tier with no price yet. */
+  price_bands: PriceBand[] | null
+  currency: string | null
+  billing_interval: "month" | "year" | null
+}
+
+/** Every app's tiers and prices, for a list of apps. */
+export async function listTierPrices(dbClient: DbClient): Promise<Envelope<{ tiers: TierPrice[] }>> {
+  try {
+    const { rows } = await dbClient.query(
+      `SELECT t.app_uuid, t.tier, t.label, p.price_bands, p.currency, p.billing_interval FROM app_tiers t
+         LEFT JOIN billing_pricing p ON p.app_uuid = t.app_uuid AND p.tier = t.tier
+        ORDER BY t.app_uuid ASC, p.price_cents ASC, t.tier ASC`
+    )
+    return { success: true, tiers: rows, status: 200 }
+  } catch (error) {
+    return dbError("listTierPrices", "Could not list prices.", error)
+  }
 }
 
 /** All tiers an app sells, by name. */

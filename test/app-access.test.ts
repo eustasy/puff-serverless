@@ -114,10 +114,10 @@ describe("listAssignments", () => {
     ]
     const result = await listAssignments(new FakeDb().on(/FROM app_assignments/, { rows }).client, "o1", "a1")
     if (!result.success) throw new Error("expected success")
-    expect(result.assignments.map(({ type, label, people }) => [type, label, people])).toEqual([
-      ["group", "Everyone in Acme", 7],
-      ["team", "Design", 12],
-      ["person", "sam@example.com", 1],
+    expect(result.assignments.map(({ grantee, type, label, people }) => [grantee, type, label, people])).toEqual([
+      ["group:everyone", "group", "Everyone in Acme", 7],
+      ["team:t1", "team", "Design", 12],
+      ["user:u1", "person", "sam@example.com", 1],
     ])
     expect((await listAssignments(broken().client, "o1", "a1")).status).toBe(500)
   })
