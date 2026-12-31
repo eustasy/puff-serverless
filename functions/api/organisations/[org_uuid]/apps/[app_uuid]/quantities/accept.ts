@@ -38,7 +38,9 @@ export const onRequestPost: Handler<"org_uuid" | "app_uuid"> = async (context) =
 
   if (field(form, "confirm_cents") !== String(cents)) {
     const settled =
-      interval === "year" ? "Any difference for the rest of this year is charged now." : "Any difference for the rest of this month goes on your next bill."
+      interval === "year"
+        ? "Any difference for the rest of this year is charged now."
+        : "Any difference for the rest of this month goes on your next bill."
     return htmlResponse(
       confirmPrice({
         url: `${api}/quantities/accept`,

@@ -46,7 +46,7 @@ export const onRequestGet: Handler<"org_uuid" | "app_uuid"> = async (context) =>
   }
   if (notices.length === 0 && warn !== null && projected.cents >= warn) notices.push("This month's warning amount has been reached.")
 
-  const summary = `${notices.map((notice) => `<p><strong>${escapeHtml(notice)}</strong></p>`).join("")}
+  const summary = `<h2>Budget for metered use</h2>${notices.map((notice) => `<p><strong>${escapeHtml(notice)}</strong></p>`).join("")}
     <p>Metered use is due to cost ${escapeHtml(formatMoney(projected.cents, currency))} this month if nothing changes.</p>`
   const amount = (cents: number | null) => (cents === null ? "not set" : escapeHtml(formatMoney(cents, currency)))
   if (!can(context.data.orgRoles ?? [], "org:billing:write")) {

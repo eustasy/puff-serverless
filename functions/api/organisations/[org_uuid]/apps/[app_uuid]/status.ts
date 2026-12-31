@@ -25,23 +25,24 @@ export const onRequestGet: Handler<"org_uuid" | "app_uuid"> = async (context) =>
   if (!result.success) return resultNegative(result.message, result.status)
   const { subscription } = result
 
+  const heading = `<h2>${escapeHtml(app.app_name)}</h2>`
   if (checkout === "done" && !isLive(subscription)) {
     if (attempt >= MAX_ATTEMPTS) {
-      return htmlResponse("<p>Your payment has not been confirmed yet. Reload this page in a few minutes.</p>")
+      return htmlResponse(`${heading}<p>Your payment has not been confirmed yet. Reload this page in a few minutes.</p>`)
     }
     const next = escapeHtml(`${api}/status?checkout=done&attempt=${attempt + 1}`)
     return htmlResponse(
-      `<div hx-get="${next}" hx-trigger="load delay:5s" hx-target="this" hx-swap="outerHTML"><p>Your payment is being confirmed. Nobody has access until it is.</p></div>`
+      `<div hx-get="${next}" hx-trigger="load delay:5s" hx-target="this" hx-swap="outerHTML">${heading}<p>Your payment is being confirmed. Nobody has access until it is.</p></div>`
     )
   }
 
   const notice = checkout === "canceled" && !isLive(subscription) ? "<p>You left checkout, so nothing was charged.</p>" : ""
-  if (!subscription) return htmlResponse(`${notice}<p>Not subscribed.</p>`)
+  if (!subscription) return htmlResponse(`${heading}${notice}<p>Not subscribed.</p>`)
   const cancel = can(context.data.orgRoles ?? [], "org:billing:write")
     ? cancelButton(subscription, app.app_name, "#app-status-message")
     : ""
   const headers: Record<string, string> = attempt > 0 ? { "HX-Trigger": "billingChanged" } : {}
-  return htmlResponse(`${notice}<p>${escapeHtml(describeSubscription(subscription))}</p>${cancel}`, 200, headers)
+  return htmlResponse(`${heading}${notice}<p>${escapeHtml(describeSubscription(subscription))}</p>${cancel}`, 200, headers)
 }
 
 export const onRequest: Handler = async () => methodNotAllowed("GET")

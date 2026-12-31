@@ -70,7 +70,14 @@ const price = (tier: string, cents: string) => ({
   provider_price_id: `price_${tier}`,
   price_bands: [{ up_to: null, unit_cents: cents, flat_cents: "0" }],
 })
-const tier = (name: string, kind: string, over = {}) => ({ app_uuid: "a1", tier: name, label: `<i>${name}</i>`, kind, default_pool: null, ...over })
+const tier = (name: string, kind: string, over = {}) => ({
+  app_uuid: "a1",
+  tier: name,
+  label: `<i>${name}</i>`,
+  kind,
+  default_pool: null,
+  ...over,
+})
 const meter = {
   app_uuid: "a1",
   metric: "gb",
@@ -122,8 +129,25 @@ function dbWith(state: State = {}): FakeDb {
     .on(/SELECT 1 FROM app_assignments/, { rows: [] })
     .on(/FROM app_assignments a\s+JOIN organisations/, {
       rows: [
-        { app_assignment_uuid: "x1", tier: "basic", group_name: "everyone", team_uuid: null, user_uuid: null, org_name: "<u>Acme</u>", people: "39" },
-        { app_assignment_uuid: "x2", tier: "pro", group_name: null, team_uuid: "t1", user_uuid: null, org_name: "Acme", name: "<s>Design</s>", people: "13" },
+        {
+          app_assignment_uuid: "x1",
+          tier: "basic",
+          group_name: "everyone",
+          team_uuid: null,
+          user_uuid: null,
+          org_name: "<u>Acme</u>",
+          people: "39",
+        },
+        {
+          app_assignment_uuid: "x2",
+          tier: "pro",
+          group_name: null,
+          team_uuid: "t1",
+          user_uuid: null,
+          org_name: "Acme",
+          name: "<s>Design</s>",
+          people: "13",
+        },
       ],
     })
     .on(/FROM app_tiers/, { rows: [tier("basic", "seat"), tier("pro", "seat"), tier("pool", "floating", { default_pool: "5" })] })
@@ -132,9 +156,24 @@ function dbWith(state: State = {}): FakeDb {
     .on(/FROM app_meters/, { rows: state.meters ?? [] })
     .on(/FROM app_budgets/, { rows: state.budget ? [state.budget] : [] })
     .on(/FROM usage_charges/, { rows: [] })
-    .on(/FROM usage_rollups/, { rows: [{ day: `${today.slice(0, 7)}-01`, quantity: "0", max: state.usage ?? "0", last: state.usage ?? "0" }] })
+    .on(/FROM usage_rollups/, {
+      rows: [{ day: `${today.slice(0, 7)}-01`, quantity: "0", max: state.usage ?? "0", last: state.usage ?? "0" }],
+    })
     .on(/SELECT s\.org_uuid, s\.app_uuid, a\.app_name, s\.provider_subscription_id/, {
-      rows: sub ? [{ org_uuid: "o1", app_uuid: "a1", provider_subscription_id: "sub_1", status: "active", start_day: "2020-01-01", from_day: "2020-01-01", to_day: null, ...sub }] : [],
+      rows: sub
+        ? [
+            {
+              org_uuid: "o1",
+              app_uuid: "a1",
+              provider_subscription_id: "sub_1",
+              status: "active",
+              start_day: "2020-01-01",
+              from_day: "2020-01-01",
+              to_day: null,
+              ...sub,
+            },
+          ]
+        : [],
     })
     .on(/FROM subscription_items i/, { rows: sub ? [sub] : [] })
     .on(/FROM subscription_items/, {
@@ -153,7 +192,14 @@ function dbWith(state: State = {}): FakeDb {
       ],
     })
     .on(/FROM organisations/, { rows: [{ org_uuid: "o1", org_name: "<u>Acme</u>" }] })
-    .on(/FROM apps/, { rows: [app, { ...app, app_uuid: "a2", app_name: "Off", app_active: false }, { ...app, app_uuid: "a3", app_name: "New" }, { ...app, app_uuid: "a4", app_name: "Open", app_free: true }] })
+    .on(/FROM apps/, {
+      rows: [
+        app,
+        { ...app, app_uuid: "a2", app_name: "Off", app_active: false },
+        { ...app, app_uuid: "a3", app_name: "New" },
+        { ...app, app_uuid: "a4", app_name: "Open", app_free: true },
+      ],
+    })
 }
 
 type AnyHandler = (context: never) => Response | Promise<Response>
@@ -271,16 +317,19 @@ describe("status", () => {
     expect((await run(status.onRequestGet, { db: dbWith({ sub: subscription(over) }) })).body).toContain(expected)
   })
 
-  it.each([null, subscription({ status: "canceled" })])("polls after checkout until the subscription is live, for two minutes", async (sub) => {
-    const poll = (attempt: string) => run(status.onRequestGet, { db: dbWith({ sub }), query: `?checkout=done${attempt}` })
-    const first = await poll("")
-    expect(first.body).toContain('hx-trigger="load delay:5s"')
-    expect(first.body).toContain("checkout=done&amp;attempt=1")
-    expect(first.body).toContain("being confirmed")
-    expect((await poll("&attempt=23")).body).toContain("attempt=24")
-    expect((await poll("&attempt=24")).body).not.toContain("hx-trigger")
-    expect((await poll("&attempt=junk")).body).toContain("attempt=1")
-  })
+  it.each([null, subscription({ status: "canceled" })])(
+    "polls after checkout until the subscription is live, for two minutes",
+    async (sub) => {
+      const poll = (attempt: string) => run(status.onRequestGet, { db: dbWith({ sub }), query: `?checkout=done${attempt}` })
+      const first = await poll("")
+      expect(first.body).toContain('hx-trigger="load delay:5s"')
+      expect(first.body).toContain("checkout=done&amp;attempt=1")
+      expect(first.body).toContain("being confirmed")
+      expect((await poll("&attempt=23")).body).toContain("attempt=24")
+      expect((await poll("&attempt=24")).body).not.toContain("hx-trigger")
+      expect((await poll("&attempt=junk")).body).toContain("attempt=1")
+    }
+  )
 
   it("stops polling and refreshes the page once live, and does not poll otherwise", async () => {
     const done = await run(status.onRequestGet, { query: "?checkout=done&attempt=3" })
@@ -435,7 +484,10 @@ describe("pool/set", () => {
   it("saves, audits and checks for shortfalls", async () => {
     const { status: code, trigger, context } = await run(poolSet.onRequestPost, { form: { tier: "pool", size: "9" } })
     expect([code, trigger]).toEqual([200, "appQuantitiesChanged"])
-    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_type: "org.app.pool.set", event_metadata: { tier: "pool", size: 9 } })
+    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({
+      event_type: "org.app.pool.set",
+      event_metadata: { tier: "pool", size: 9 },
+    })
     expect(context.waited).toHaveLength(1)
     expect((await run(poolSet.onRequestPost, { form: { tier: "pool", size: "x" } })).status).toBe(400)
   })
@@ -497,7 +549,11 @@ describe("budget", () => {
   })
 
   it("saves amounts, and blank as none", async () => {
-    const saved = await run(budgetSet.onRequestPost, { role: "billing", form: { warn: "15.5", limit: "" }, db: dbWith({ meters: [meter] }) })
+    const saved = await run(budgetSet.onRequestPost, {
+      role: "billing",
+      form: { warn: "15.5", limit: "" },
+      db: dbWith({ meters: [meter] }),
+    })
     expect([saved.status, saved.trigger]).toEqual([200, "appQuantitiesChanged"])
     expect(wrote(saved.db)[0]!.values).toEqual(["o1", "a1", month, 1550, null])
     expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({

@@ -2,13 +2,13 @@ import { getCookie } from "./headers.js"
 import { setNextCookie } from "./next.js"
 
 /**
- * Renders the shell of an operator page. Presence-only auth: with no
+ * Renders the shell of a page for signed-in people. Presence-only auth: with no
  * `session_token` cookie the visitor is sent to `/login` and returned here
- * afterwards. The shell holds no data; the operator check is on the
- * `/api/admin/*` fragments it loads. Sent with `no-store` because a new client
- * secret may be displayed on it. `main` must already be safe HTML.
+ * afterwards. The shell holds no data; permissions are checked by the
+ * `/api/*` fragments it loads. Sent with `no-store` because a new client
+ * secret may be displayed on an operator page. `main` must already be safe HTML.
  */
-export async function adminPage(context: { request: Request; env: Env }, title: string, main: string): Promise<Response> {
+export async function signedInPage(context: { request: Request; env: Env }, title: string, main: string): Promise<Response> {
   const sessionToken = await getCookie(context.request.headers.get("Cookie"), "session_token")
   if (!sessionToken) {
     const headers = new Headers({ Location: "/login" })

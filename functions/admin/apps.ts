@@ -1,5 +1,5 @@
 import { appDetailsFields } from "../../src/utilities/admin-apps.js"
-import { adminPage } from "../../src/utilities/admin-page.js"
+import { signedInPage } from "../../src/utilities/signed-in-page.js"
 import { methodNotAllowed } from "../../src/utilities/responses.js"
 
 /**
@@ -8,7 +8,7 @@ import { methodNotAllowed } from "../../src/utilities/responses.js"
  * secret that has not been copied yet.
  */
 export const onRequestGet: Handler = async (context) =>
-  adminPage(
+  signedInPage(
     context,
     "Apps",
     `<p><a href="/account">&larr; Back to account</a></p>

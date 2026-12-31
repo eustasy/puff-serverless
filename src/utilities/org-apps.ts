@@ -121,7 +121,14 @@ export function cancelButton(subscription: SubscriptionRow, app_name: string, ta
  * again carrying the price shown. The endpoint acts only when that price is
  * still right. `lines` and `fields` are escaped here.
  */
-export function confirmPrice(opts: { url: string; target: string; lines: string[]; cents: number; label: string; fields: Record<string, string> }): string {
+export function confirmPrice(opts: {
+  url: string
+  target: string
+  lines: string[]
+  cents: number
+  label: string
+  fields: Record<string, string>
+}): string {
   const inputs = Object.entries({ ...opts.fields, confirm_cents: String(opts.cents) })
     .map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`)
     .join("")

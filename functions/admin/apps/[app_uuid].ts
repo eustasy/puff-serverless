@@ -1,5 +1,5 @@
 import { apiBase } from "../../../src/utilities/admin-apps.js"
-import { adminPage } from "../../../src/utilities/admin-page.js"
+import { signedInPage } from "../../../src/utilities/signed-in-page.js"
 import { methodNotAllowed } from "../../../src/utilities/responses.js"
 
 /**
@@ -10,7 +10,7 @@ import { methodNotAllowed } from "../../../src/utilities/responses.js"
  */
 export const onRequestGet: Handler<"app_uuid"> = async (context) => {
   const base = apiBase(String(context.params.app_uuid))
-  return await adminPage(
+  return await signedInPage(
     context,
     "Manage app",
     `<p><a href="/admin/apps">&larr; Back to apps</a></p>
