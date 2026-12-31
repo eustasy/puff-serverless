@@ -89,11 +89,11 @@ This is deliberate: organisations are not given customisable role sets. The cust
 
 An app is **free** (`app_free`: anyone who consents can use it) or **licensed**. A licensed app is sold in one or more **tiers** (`app_tiers`), each with a kind, so one app can offer seats and floating licences side by side:
 
-| Kind       | What is limited         | What the organisation pays             |
-| ---------- | ----------------------- | -------------------------------------- |
-| `seat`     | Unique users in a month | A price for the accepted number        |
-| `floating` | Users at the same time  | A price for the accepted pool size     |
-| `usage`    | Nothing                 | A fixed price, which can be zero       |
+| Kind       | What is limited         | What the organisation pays         |
+| ---------- | ----------------------- | ---------------------------------- |
+| `seat`     | Unique users in a month | A price for the accepted number    |
+| `floating` | Users at the same time  | A price for the accepted pool size |
+| `usage`    | Nothing                 | A fixed price, which can be zero   |
 
 It can also have **metered charges** (`app_meters`) for things like storage. They belong to the app, not to a tier.
 

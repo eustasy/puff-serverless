@@ -277,8 +277,8 @@ The `/api/billing/` prefix is the one `cors: "external"` subtree in the `functio
 | Endpoint                             | Auth             | Purpose                                                                                                                                            |
 | ------------------------------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /api/billing/webhook`          | Stripe signature | Webhook receiver — verifies `stripe-signature`, then delegates to `handleStripeWebhookEvent`. Returns 400 on bad signature, 503 when unconfigured. |
-| `POST /api/billing/usage/[app_uuid]` | HTTP Basic (app) | Records metered use and says whether the app should allow more. The credentialed app must match the path; 403 otherwise. JSON in / JSON out. |
-| `GET /api/billing/usage/[app_uuid]` | HTTP Basic (app) | Says the same for one organisation and metric, without recording anything. |
+| `POST /api/billing/usage/[app_uuid]` | HTTP Basic (app) | Records metered use and says whether the app should allow more. The credentialed app must match the path; 403 otherwise. JSON in / JSON out.       |
+| `GET /api/billing/usage/[app_uuid]`  | HTTP Basic (app) | Says the same for one organisation and metric, without recording anything.                                                                         |
 
 Org-facing billing endpoints live under `functions/api/organisations/[org_uuid]/billing/` and are gated by session auth and `org:billing:read` / `org:billing:write` permissions. The Apps pages use `functions/api/organisations/[org_uuid]/apps/`: `list` for the directory, and under `[app_uuid]/` `status`, `access/*`, `quantities/*`, `pool/set`, `budget/*` and `subscribe`. Buying and accepting take two requests: the first answers with the price, and the second acts only if it carries the price that is still right.
 
@@ -298,10 +298,10 @@ The address on each Stripe customer (used for Stripe's receipts and dunning) is 
 
 ### Billing environment variables
 
-| Variable                        | Default | Purpose                                                                                                                   |
-| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `STRIPE_SECRET_KEY`             | unset   | Stripe API key, sent as a `Bearer` token. Warnings and metered charges also need it. **Secret** — set via `wrangler secret put`.                                     |
-| `STRIPE_WEBHOOK_SIGNING_SECRET` | unset   | Webhook endpoint signing secret. **Secret** — set via `wrangler secret put`. When unset the webhook endpoint returns 503. |
+| Variable                        | Default | Purpose                                                                                                                          |
+| ------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `STRIPE_SECRET_KEY`             | unset   | Stripe API key, sent as a `Bearer` token. Warnings and metered charges also need it. **Secret** — set via `wrangler secret put`. |
+| `STRIPE_WEBHOOK_SIGNING_SECRET` | unset   | Webhook endpoint signing secret. **Secret** — set via `wrangler secret put`. When unset the webhook endpoint returns 503.        |
 
 ## Environment variables
 

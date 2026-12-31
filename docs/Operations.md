@@ -34,11 +34,11 @@ The request path only ever _soft_-expires data: sessions are marked inactive, to
 
 Two different cleanup surfaces are in play, by design:
 
-| Where                                                                                                      | Cadence              | Reaps                                                                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CockroachDB [Row-Level TTL](https://www.cockroachlabs.com/docs/stable/row-level-ttl) (`sql/schedules.sql`) | every 5 min          | `totp_used_codes` (2 min after `used_at`), `app_floating_sessions` (at `expires_at`)                                                                      |
-| CockroachDB Row-Level TTL (`sql/schedules.sql`)                                                            | hourly               | `sessions` (1 month, defunct only), `tokens` (1 month), `audit_events` (`debug`/`info` after 90 days)                                                     |
-| Cloudflare Cron Trigger (`wrangler.jsonc` `triggers.crons` → `src/cron.ts`)                                | `0 0 * * *` (daily)  | `maybeRotateSigningKey(env)` — rotates weekly; see [OAuth signing-key rotation](#oauth-signing-key-rotation) below; plus the usage rollup |
+| Where                                                                                                      | Cadence              | Reaps                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| CockroachDB [Row-Level TTL](https://www.cockroachlabs.com/docs/stable/row-level-ttl) (`sql/schedules.sql`) | every 5 min          | `totp_used_codes` (2 min after `used_at`), `app_floating_sessions` (at `expires_at`)                                                                                                                               |
+| CockroachDB Row-Level TTL (`sql/schedules.sql`)                                                            | hourly               | `sessions` (1 month, defunct only), `tokens` (1 month), `audit_events` (`debug`/`info` after 90 days)                                                                                                              |
+| Cloudflare Cron Trigger (`wrangler.jsonc` `triggers.crons` → `src/cron.ts`)                                | `0 0 * * *` (daily)  | `maybeRotateSigningKey(env)` — rotates weekly; see [OAuth signing-key rotation](#oauth-signing-key-rotation) below; plus the usage rollup                                                                          |
 | Cloudflare Cron Trigger (`wrangler.jsonc` `triggers.crons` → `src/cron.ts`)                                | `0 * * * *` (hourly) | `reconcileBillingEmails` patches changed billing emails, then organisations that are under-licensed or have reached a budget are warned, and finished months of metered use are charged. Needs `STRIPE_SECRET_KEY` |
 
 Row reaping (TOTP, floating-session, session, token, audit) runs **in CockroachDB itself** via Row-Level TTL — no Worker invocation, no Hyperdrive handshake per tick, no round-trip per DELETE. Work that needs Web Crypto or an external API stays in the Worker.
@@ -308,11 +308,11 @@ All billing state changes emit events through the standard audit log (`audit_eve
 | `billing.subscription.paused`   | `notice`         | Webhook `customer.subscription.updated` with `status = "paused"`.                       |
 | `billing.subscription.resumed`  | `notice`         | Webhook `customer.subscription.updated` when recovering from `paused`.                  |
 | `billing.subscription.canceled` | **`alert`**      | Webhook `customer.subscription.deleted`. Investigate if unexpected.                     |
-| `billing.quantity.accepted` | `notice` | A billing member changes how many of a tier the organisation pays for. |
-| `billing.under_licensed` | **`warning`** | A tier has more in use than accepted, and billing contacts were emailed. |
-| `billing.budget.set` | `notice` | A billing member sets a budget for metered use. |
-| `billing.budget.reached` | **`warning`** | Metered use reaches a warning amount or limit. |
-| `billing.usage.charged` | `notice` | A month of metered use is charged. |
+| `billing.quantity.accepted`     | `notice`         | A billing member changes how many of a tier the organisation pays for.                  |
+| `billing.under_licensed`        | **`warning`**    | A tier has more in use than accepted, and billing contacts were emailed.                |
+| `billing.budget.set`            | `notice`         | A billing member sets a budget for metered use.                                         |
+| `billing.budget.reached`        | **`warning`**    | Metered use reaches a warning amount or limit.                                          |
+| `billing.usage.charged`         | `notice`         | A month of metered use is charged.                                                      |
 | `billing.invoice.issued`        | `notice`         | Webhook `invoice.finalized`.                                                            |
 | `billing.invoice.paid`          | `notice`         | Webhook `invoice.paid`.                                                                 |
 | `billing.invoice.voided`        | `notice`         | Webhook `invoice.voided`.                                                               |

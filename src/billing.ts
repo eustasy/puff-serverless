@@ -263,23 +263,6 @@ export async function listPricing(dbClient: DbClient, app_uuid: string): Promise
   )
 }
 
-/** The pricing row for a single `(app, tier)`, or null when none is defined. */
-export async function getPricing(
-  dbClient: DbClient,
-  app_uuid: string,
-  tier: string
-): Promise<Envelope<{ pricing: BillingPricingRow | null }>> {
-  return readRow<"pricing", BillingPricingRow>(
-    dbClient,
-    "pricing",
-    `SELECT ${PRICING_COLUMNS} FROM billing_pricing
-        WHERE app_uuid = $1 AND tier = $2 LIMIT 1`,
-    [app_uuid, tier],
-    "getPricing",
-    "Could not read pricing."
-  )
-}
-
 /** Why a provider price cannot be sold, as a message for the operator, or null when it can. */
 function priceProblem(price: ProviderPrice | null): string | null {
   if (!price) return "Stripe has no price with that ID."
