@@ -175,12 +175,13 @@ type ErrorEnvelope = {
   status: number
 }
 
-/** Maps a thrown adapter error to the canonical 502 envelope. */
+/** Maps a thrown adapter error to the canonical 502 envelope. Only a declined card's reason is written for the customer to read. */
 export function providerError(fn: string, error: unknown): ErrorEnvelope {
   console.error(`Error in ${fn} (provider):`, error)
+  const declined = error instanceof Error && "type" in error && error.type === "card_error"
   return {
     error: true,
-    message: "The payment provider could not complete the request.",
+    message: declined ? error.message : "The payment provider could not complete the request.",
     details: error instanceof Error ? error.message : String(error),
     status: 502,
   }
@@ -702,7 +703,7 @@ export async function getSubscription(
 
 /**
  * The org's subscription for one app (there is at most one — UNIQUE on
- * `(org_uuid, app_uuid)`), or null. This is the row `isLicensed` consults.
+ * `(org_uuid, app_uuid)`), or null. This is the row the access check reads.
  */
 export async function getSubscriptionForApp(
   dbClient: DbClient,

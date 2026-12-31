@@ -18,6 +18,7 @@ import {
   type ProviderSubscription,
   removePricing,
   setPricing,
+  providerError,
 } from "../src/billing.js"
 import { FakeDb, pgError } from "./helpers/fake-db.js"
 
@@ -747,5 +748,15 @@ describe("removePricing", () => {
   it("maps a DB error to 500", async () => {
     const db = new FakeDb().on(/FROM app_assignments/, pgError("08006"))
     expect((await removePricing(db.client, "a1", "pro")).status).toBe(500)
+  })
+})
+
+describe("providerError", () => {
+  it("passes on why a card was declined, and nothing else from the provider", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const declined = Object.assign(new Error("Your card was declined."), { type: "card_error" })
+    expect(providerError("x", declined)).toMatchObject({ message: "Your card was declined.", status: 502 })
+    expect(providerError("x", new Error("secret detail")).message).toBe("The payment provider could not complete the request.")
+    error.mockRestore()
   })
 })

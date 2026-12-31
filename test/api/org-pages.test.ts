@@ -6,7 +6,11 @@ import * as detail from "../../functions/organisations/[org_uuid]/apps/[app_uuid
 import { fakeContext } from "../helpers/fake-context.js"
 import { FakeDb } from "../helpers/fake-db.js"
 
-const call = async (handler: unknown, path: string, opts: { cookie?: string; org?: string; app?: string; roles?: string[]; db?: FakeDb } = {}) => {
+const call = async (
+  handler: unknown,
+  path: string,
+  opts: { cookie?: string; org?: string; app?: string; roles?: string[]; db?: FakeDb } = {}
+) => {
   const context = fakeContext({
     params: { org_uuid: opts.org ?? "o1", app_uuid: opts.app ?? "a1" },
     data: { user_uuid: "u1", orgRoles: opts.roles ?? [], ...(opts.db ? { dbClient: opts.db.client } : {}) },
@@ -37,7 +41,9 @@ describe.each([
 
 describe("the organisation's Apps page", () => {
   it("loads the list", async () => {
-    expect((await call(directory.onRequestGet, "/organisations/o1/apps", { cookie })).body).toContain('hx-get="/api/organisations/o1/apps/list"')
+    expect((await call(directory.onRequestGet, "/organisations/o1/apps", { cookie })).body).toContain(
+      'hx-get="/api/organisations/o1/apps/list"'
+    )
   })
 })
 
