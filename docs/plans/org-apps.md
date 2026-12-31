@@ -127,7 +127,46 @@ Each metric is one of two types:
 
 Metered use is worked out by Puff for each calendar month and charged on the 2nd of the next, so late reports for the last day still count.
 It needs no accepting. It goes on the next invoice for monthly plans, and is invoiced straight away for yearly or cancelled ones. Use during
-a free trial is not charged.
+a free trial is not charged, but it is limited (see below).
+
+### Limits on metered use
+
+Two limits apply, and the app has to enforce both, because Puff never handles the storage or calls themselves. Puff works out where an
+organisation stands and tells the app.
+
+#### Trial allowance
+
+Each metered charge has a trial allowance set by the operator, such as 2 GB. An app with a free trial cannot be sold until every metered
+charge has one. It covers the whole trial for a total, and the amount held at any time for a level. It ends when the paid subscription
+starts.
+
+#### Monthly budget
+
+For each app, a billing admin (`org:billing:write`) can set either or both of:
+
+- **A warning amount.** Reaching it emails everyone with the owner or billing role, once a month, and shows a notice.
+- **A hard limit.** Reaching it tells the app to stop, emails the same people, and shows a notice. **Puff never charges metered use above
+  the hard limit**, even if the app does not stop.
+
+Budgets cover metered charges only, because seat costs already need accepting. There is none until someone sets one; checkout offers it for
+apps with metered charges.
+
+- For a level, the budget is compared with the cost if today's amount is kept until the end of the month. Storage that would go over is
+  stopped when it is added, not weeks later.
+- Raising or removing a hard limit takes effect at once. It cannot be set below the month's projected cost, or it could be used to avoid
+  paying.
+- Reaching a limit blocks more use. It does not end access or delete anything.
+
+#### What the app receives
+
+The reply to every usage report, and a new `GET` on the same endpoint for checking first, include:
+
+```json
+{ "metric": "storage_gb", "state": "blocked", "reason": "budget", "used": "1200", "remaining": "0" }
+```
+
+`state` is `ok`, `warning` or `blocked`. `reason` is `trial`, `budget` or `subscription`. `remaining` is how much more fits, or null when
+there is no limit. Reports are still recorded while blocked, so the figures stay true.
 
 ## Accepted quantities and warnings
 
@@ -185,11 +224,12 @@ Seats this month      Used   Accepted   Per month
 
 Metered so far this month
   Storage             1,200 GB            $140.00
+  Warn at [$150]   Stop at [$200]         [Save]
 ```
 
 - Before subscribing, the organisation builds its access list. **Subscribe** asks for a quantity for each tier, shows the cost, then opens
   Stripe checkout. Nobody gets access until payment is confirmed.
-- Owners and billing members can subscribe, cancel and accept seats (`org:billing:write`).
+- Owners and billing members can subscribe, cancel, accept seats and set budgets (`org:billing:write`).
 - Owners and admins can change the access list and pool sizes (`org:entitlements:write`).
 - People added to a listed team get access with it, so a team manager can take a tier over what is accepted.
 - Admins and billing members can see everything on the page. Members and guests cannot.
@@ -207,7 +247,9 @@ Metered so far this month
 - `seat_shortfalls`: subscription, tier, day, and the highest number over that day.
 - `app_tiers`: app, tier name, label, kind and default pool size. Replaces the `license:tiers:*` settings, `license:floating:max` and
   `apps.app_licensing_mode`, which becomes a free or licensed flag.
-- `app_meters`: app, metric, label, unit, type, price per unit, block size and block price.
+- `app_meters`: app, metric, label, unit, type, price per unit, block size, block price and trial allowance.
+- `app_budgets`: organisation, app and the month it applies from, with the warning amount, hard limit, and when each email was sent. Keeping
+  each month's setting means a later change cannot alter an earlier bill.
 - `usage_charges`: organisation, app, metric and month, with the quantity, amount and Stripe invoice item. One row per month, so nothing is
   charged twice.
 - `billing_pricing` gains the price bands read from Stripe.
@@ -250,9 +292,9 @@ After access is removed, an access token already issued works until it expires, 
 ## Testing
 
 - Unit tests for each grantee kind, overlapping entries, mixed tiers, unique users across a month end, a tier change mid-month, price bands,
-  every row of the metered table, levels with missing days, a charge retried after a failure, going under-licensed (the bill is unchanged,
-  who is warned, how often, and a failed email), accepting and lowering, a failed Stripe call, resubscribing, late webhooks, and each role's
-  permissions.
+  every row of the metered table, levels with missing days, a charge retried after a failure, trial allowances, budgets, going
+  under-licensed (the bill is unchanged, who is warned, how often, and a failed email), accepting and lowering, a failed Stripe call,
+  resubscribing, late webhooks, and each role's permissions.
 - A test for each sign-in gap above, written to fail first.
 - An HTTP run against a local CockroachDB with Stripe faked. A real test-mode checkout, and accepting more seats on a mixed-tier
   subscription are manual steps before release.

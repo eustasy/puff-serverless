@@ -38,6 +38,7 @@ use, records shortfalls and warns billing admins.
 - The last sign-in of one month and the first of the next count in different months.
 - A declined card while accepting more seats leaves the existing subscription active and the accepted number unchanged.
 - A monthly charge run that stops halfway, or runs twice, charges each metric exactly once.
+- Lowering or raising a hard limit just before or after a month ends does not change what the earlier month costs.
 - An organisation, team, person or subscription ID from another organisation returns 404 and changes nothing.
 
 ---
@@ -327,7 +328,7 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 **Interfaces:**
 
 - Produces:
-  - `AppMeterRow { app_uuid, metric, label, unit, meter_type: "total" | "level", unit_cents: string, block_size: string | null, block_cents: number | null }`
+  - `AppMeterRow { app_uuid, metric, label, unit, meter_type: "total" | "level", unit_cents: string, block_size: string | null, block_cents: number | null, trial_allowance: string | null }`
   - `meterCost(meter, quantity: string): number` in whole cents
   - `monthlyQuantity(dbClient, meter, org_uuid, month: string, upTo?: Date): Promise<Envelope<{ quantity: string }>>`
   - `estimateCharges(dbClient, app_uuid, org_uuid, now?: Date)` for the app page
@@ -367,12 +368,66 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
       `npx vitest run test/metering.test.ts test/usage.test.ts test/cron.test.ts test/billing-stripe.test.ts test/api && npm run lint && npm run build`;
       expect PASS. Commit `Charge metered use with automatic block pricing.`
 
-### Task 8: Endpoints
+### Task 8: Trial allowances and budgets
+
+**Files:**
+
+- Create: `sql/app_budgets.sql`, `src/budgets.ts`, `test/budgets.test.ts`, `test/api/usage.test.ts`
+- Modify: `types.d.ts`, `functions/api/billing/usage/[app_uuid].ts`, `src/metering.ts`, `src/billing.ts`, `src/email-templates.ts`,
+  `src/mailer.ts`, `src/cron.ts`, `src/hooks/events.ts`, and their tests
+
+**Interfaces:**
+
+- Consumes: `meterCost`, `monthlyQuantity`, `AppMeterRow`
+- Produces:
+  - `type UsageState = { metric: string; state: "ok" | "warning" | "blocked"; reason: "trial" | "budget" | "subscription" | null; used: string; remaining: string | null }`
+  - `usageState(dbClient, app, org_uuid, metric, now?: Date): Promise<Envelope<UsageState>>`
+  - `projectedCost(dbClient, app, org_uuid, now?: Date): Promise<Envelope<{ cents: number }>>`
+  - `budgetFor(dbClient, org_uuid, app_uuid, month: string)`: the newest row on or before that month
+  - `setBudget(dbClient, app, org_uuid, { warn_cents: number | null, limit_cents: number | null }, now?: Date): Promise<Envelope>`
+  - `sendBudgetWarnings(dbClient, env, app, org_uuid, now?: Date): Promise<Envelope<{ sent: string[] }>>`
+
+- [ ] **Step 1: Write the table.** `app_budgets` PK `(org_uuid, app_uuid, budget_month)`; `warn_cents`, `limit_cents`, `warned_at`,
+      `limit_reached_at` nullable.
+- [ ] **Step 2: Write failing tests.** With 20 cents per GB, 1,000 GB for 10000 cents, and a 2 GB trial allowance:
+
+| Test                                                   | Expected                                          |
+| ------------------------------------------------------ | ------------------------------------------------- |
+| trial with 1.5 GB held                                 | `ok`, `remaining: "0.5"`                          |
+| trial with 2 GB held                                   | `blocked`, `trial`, `remaining: "0"`              |
+| trial total metric used across two months              | both months count towards the allowance           |
+| trial becomes active                                   | allowance no longer applies                       |
+| checkout with trial days and a meter with no allowance | 409, provider not called                          |
+| no budget                                              | `ok`, `remaining: null`                           |
+| limit 6000, 200 GB held all month                      | `ok`, `remaining: "100"`                          |
+| limit 6000, 300 GB first held on day 1                 | `blocked`, `budget`, `remaining: "0"`             |
+| limit 10000, 300 GB held                               | `remaining: "700"`, because of the block cap      |
+| two metrics sharing one budget                         | the other metric's cost is taken off first        |
+| warning at 5000, projected 5000                        | `warning`; one email per owner and billing member |
+| the same warning later that month; next month          | no email; a new email                             |
+| `setBudget` with a limit below the projected cost      | 409, nothing stored                               |
+| `setBudget` with a warning above the limit             | 400                                               |
+| app reports use past the limit                         | recorded; the month's charge equals the limit     |
+| limit raised on the 1st, before last month is charged  | last month still uses its own limit               |
+| no live subscription                                   | `blocked`, `subscription`                         |
+| `GET` with no, wrong or another app's credentials      | 401, 401, 403                                     |
+| `POST` reply                                           | keeps `recorded` and `event_uuid`, adds the state |
+| `POST` when the state cannot be worked out             | still 200 for the record, with the state left out |
+
+- [ ] **Step 3: Implement.** Find `remaining` by binary search over `meterCost`, which never falls as quantity rises, to three decimal
+      places. A shared limit is split across metrics in name order when capping a charge. Budget emails are claimed with the same
+      conditional `UPDATE … RETURNING` as Task 6, and the hourly job retries them.
+- [ ] **Step 4: Add events** `BILLING_BUDGET_SET`, severity `notice`, and `BILLING_BUDGET_REACHED`, severity `warning`.
+- [ ] **Step 5: Run**
+      `npx vitest run test/budgets.test.ts test/metering.test.ts test/cron.test.ts test/api && npm run lint && npm run build`; expect PASS.
+      Commit `Add trial allowances and budgets for metered use.`
+
+### Task 9: Endpoints
 
 **Files:**
 
 - Create, under `functions/api/organisations/[org_uuid]/apps/`: `list.ts`, and in `[app_uuid]/`: `status.ts`, `access/{list,set,remove}.ts`,
-  `quantities/{read,accept}.ts`
+  `quantities/{read,accept}.ts`, `budget/{read,set}.ts`
 - Create: `src/utilities/org-apps.ts` (shared rendering and `formatPrice(price_cents, currency)`), `test/api/org-apps.test.ts`
 - Modify: `subscribe.ts`, `pool/set.ts`, `billing/summary.ts`, `billing/subscriptions/[subscription_uuid]/cancel.ts`
 - Delete: `[app_uuid]/summary.ts`, `pool/remove.ts`
@@ -395,13 +450,14 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 | `quantities/accept` with `1.5`, `-1` or `1000001`      | 400                                                                |
 | `status` while no subscription exists after checkout   | polls every 5 seconds, stops once live or after 2 minutes          |
 | `subscribe` with a declined or unreachable Stripe      | message shown, nothing stored                                      |
+| `budget/set` by an admin without billing               | 403, nothing stored                                                |
 | `billing/summary`                                      | app name, each tier's accepted quantity, any shortfall             |
 
 - [ ] **Step 2: Implement.** `subscribe` reads `quantity:<tier>` fields and returns to the app page with `?checkout=done` or
       `?checkout=canceled`. Accepting and buying ask for confirmation with the price. `cancel` sends `billingChanged`.
 - [ ] **Step 3: Run** `npx vitest run test/api && npm run lint && npm run build`; expect PASS. Commit `Add organisation app endpoints.`
 
-### Task 9: Pages
+### Task 10: Pages
 
 **Files:**
 
@@ -415,7 +471,7 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - [ ] **Step 2: Implement** the layout in the spec. Message areas use `role="status"`, and each control has a label.
 - [ ] **Step 3: Run** `npx vitest run test/api && npm run lint && npm run build`; expect PASS. Commit `Add the organisation Apps pages.`
 
-### Task 10: Documentation and checks
+### Task 11: Documentation and checks
 
 **Files:**
 
@@ -423,11 +479,13 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
   `.github/instructions/{architecture,database,security}.instructions.md`, `docs/plans/phase-9-billing.md`
 
 - [ ] **Step 1: Update the docs:** import order, replacing the Stripe Billing Meter setup, the new tables, the app types in the spec's
-      words, sign-in rules, warnings, and accepting seats. Remove `license:tier` and `isLicensed`. Tick the Subscribe item in Phase 9.
+      words, sign-in rules, warnings, and accepting seats, budgets, and a guide for app developers on checking and enforcing limits. Remove
+      `license:tier` and `isLicensed`. Tick the Subscribe item in Phase 9.
 - [ ] **Step 2: Run** `npm run lint && npm run build && npx vitest run --coverage`; expect PASS with thresholds met.
 - [ ] **Step 3: Run the Worker over HTTP** against a throwaway CockroachDB with a local fake Stripe. Import every SQL file in documented
       order. Cover: build an access list, buy, webhook, sign in by group, team and person, go over, accept, remove access and refresh,
-      cancel, buy again, and charge a month of storage. Send two simultaneous sign-ins for the last floating place; expect one refusal.
+      cancel, buy again, charge a month of storage, and reach a trial allowance and a hard limit. Send two simultaneous sign-ins for the
+      last floating place; expect one refusal.
 - [ ] **Step 4: Commit** `Document organisation apps and per-seat billing.`
 - [ ] **Step 5: Review** the whole branch with one fresh reviewer, fix what matters, and rerun Step 2.
 
