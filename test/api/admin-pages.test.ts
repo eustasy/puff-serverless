@@ -24,6 +24,11 @@ describe.each([
     expect(decodeURIComponent(response.headers.get("Set-Cookie") ?? "")).toContain(path)
   })
 
+  it("is never stored, because a secret may be shown on it", async () => {
+    const response = await visit(page.onRequestGet, path, { app_uuid, cookie })
+    expect(response.headers.get("Cache-Control")).toBe("no-store")
+  })
+
   it("returns 405 for other methods", async () => {
     const response = await visit(page.onRequest, path, { app_uuid })
     expect(response.status).toBe(405)
@@ -40,6 +45,7 @@ describe("GET /admin/apps", () => {
     expect(body).toContain('hx-trigger="load, appsChanged from:body"')
     expect(body).toContain('hx-post="/api/admin/apps/create"')
     expect(body).toContain('name="client_id"')
+    expect(body).toMatch(/hx-target="#apps-message"\s+hx-swap="afterbegin"/)
   })
 })
 
@@ -61,6 +67,12 @@ describe("GET /admin/apps/:app_uuid", () => {
     for (const id of ["app-details-message", "app-secrets-message", "app-licensing-message", "app-pricing-message"]) {
       expect(body).toContain(`id="${id}"`)
     }
+  })
+
+  it("shows a new secret where row actions cannot overwrite it", async () => {
+    const body = await (await visit(detail.onRequestGet, "/admin/apps/a1", { app_uuid: "a1", cookie })).text()
+    expect(body).toMatch(/hx-post="\/api\/admin\/apps\/a1\/secrets\/create"\s+hx-target="#app-new-secret"\s+hx-swap="afterbegin"/)
+    expect(body).toContain('id="app-new-secret"')
   })
 
   it("encodes the app ID", async () => {

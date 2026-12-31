@@ -352,6 +352,12 @@ Client secrets used to be a single hash on `apps.client_secret`. They now live i
 
 Until step 4, you can still roll back the Worker. The previous version accepts only the original secrets, so apps registered or rotated since the deploy will not be able to sign anyone in.
 
+**Rolling back also restores revoked original secrets.** The old column still holds each app's original hash, and the previous version checks only that. If you revoke an **Original** secret, or set it to expire, before step 4, clear the old copy too:
+
+```sql
+UPDATE apps SET client_secret = NULL WHERE app_uuid = '<app_uuid>';
+```
+
 ## Rolling back
 
 `wrangler deploy` keeps the previous deployment as a recoverable version. From the Cloudflare dashboard: Workers & Pages → your worker → Deployments → click a previous deployment → Rollback. The cron trigger registration follows the rollback.

@@ -1,6 +1,6 @@
 import { createApp } from "../../../../src/apps.js"
 import { EVENTS } from "../../../../src/hooks/events.js"
-import { auditApp, field, parseAppDetails, readForm, secretOnceFragment } from "../../../../src/utilities/admin-apps.js"
+import { auditIssuedSecret, field, parseAppDetails, readForm, secretOnceFragment } from "../../../../src/utilities/admin-apps.js"
 import { validateClientId } from "../../../../src/utilities/app-validation.js"
 import { methodNotAllowed, resultNegative } from "../../../../src/utilities/responses.js"
 
@@ -19,8 +19,8 @@ export const onRequestPost: Handler = async (context) => {
   if (!result.success) return resultNegative(result.message, result.status)
 
   const { app_uuid, plaintext } = result
-  await auditApp(context, EVENTS.APP_CREATED, { app_uuid, app_name: details.app_name }, { client_id })
-  return secretOnceFragment(plaintext, { app_uuid, client_id }, 201, { "HX-Trigger": "appsChanged" })
+  const audited = await auditIssuedSecret(context, EVENTS.APP_CREATED, { app_uuid, app_name: details.app_name }, { client_id })
+  return secretOnceFragment(plaintext, { app_uuid, client_id }, { audited, trigger: "appsChanged" })
 }
 
 export const onRequest: Handler = async () => methodNotAllowed("POST")

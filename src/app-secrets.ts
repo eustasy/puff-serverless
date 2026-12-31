@@ -141,8 +141,11 @@ export async function matchAppSecret(dbClient: DbClient, app_uuid: string, candi
     [app_uuid]
   )
   for (const row of rows) {
-    const [hash, salt] = row.secret_value.split(":")
-    if (!hash || !salt) continue
+    // Split at the first colon only: a salt made by hand may contain more.
+    const sep = row.secret_value.indexOf(":")
+    if (sep < 0) continue
+    const hash = row.secret_value.slice(0, sep)
+    const salt = row.secret_value.slice(sep + 1)
     if ((await hashWithAlgo(candidate + salt, row.secret_algo)) !== hash) continue
     await recordUse(dbClient, row.app_secret_uuid)
     return true

@@ -157,6 +157,12 @@ describe("matchAppSecret", () => {
     expect(await matchAppSecret(db.client, "a1", "one")).toBe(true)
   })
 
+  it("keeps the whole salt when a hand-made one contains a colon", async () => {
+    const { hash } = await puff_hashing_password("one", "salt:with:colons")
+    const db = dbWith([{ app_secret_uuid: "s1", secret_value: `${hash}:salt:with:colons`, secret_algo: "SHA-384" }])
+    expect(await matchAppSecret(db.client, "a1", "one")).toBe(true)
+  })
+
   it("ignores a malformed stored value", async () => {
     const db = dbWith([{ app_secret_uuid: "s1", secret_value: "nocolon", secret_algo: "SHA-384" }])
     expect(await matchAppSecret(db.client, "a1", "nocolon")).toBe(false)

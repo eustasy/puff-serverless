@@ -83,7 +83,10 @@ const issued = (db: FakeDb, sql: RegExp) => db.calls.filter((call) => sql.test(c
 
 const plaintextIn = (body: string) => body.match(/<code class="app-secret">([A-Za-z0-9_-]{43})<\/code>/)?.[1]
 
-beforeEach(() => mocks.emitFromContext.mockReset().mockResolvedValue(undefined))
+// Braces matter: Vitest calls whatever beforeEach returns as a cleanup, and a mock is callable.
+beforeEach(() => {
+  mocks.emitFromContext.mockReset().mockResolvedValue(undefined)
+})
 
 describe("route policy", () => {
   it("puts the app endpoints behind the operator gate", () => {
@@ -362,6 +365,25 @@ describe("pricing", () => {
   it("passes a refusal through", async () => {
     const db = new FakeDb().on(/FROM apps/, { rows: [app] }).on(/FROM subscriptions/, { rows: [{}] })
     expect((await run(pricingRemove.onRequestPost, db, { tier: "pro" })).status).toBe(409)
+  })
+})
+
+describe("when the audit entry for a new secret cannot be written", () => {
+  it.each([
+    ["create", create.onRequestPost, { ...details, client_id: "my-app" }, "appsChanged"],
+    ["secrets/create", secretsCreate.onRequestPost, { secret_name: "New" }, "appSecretsChanged"],
+  ])("%s still shows the secret, with a warning, and logs no secret", async (_name, handler, form, trigger) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.emitFromContext.mockRejectedValue(new Error("connection lost"))
+    const { response, status, body } = await run(handler, appDb(), form)
+    const logged = log.mock.calls.flat().map(String).join(" ")
+    log.mockRestore()
+    expect(status).toBe(201)
+    expect(plaintextIn(body)).toBeDefined()
+    expect(body).toContain("This change could not be recorded in the audit log.")
+    expect(response.headers.get("HX-Trigger")).toBe(trigger)
+    expect(logged).toContain("connection lost")
+    expect(logged).not.toContain(plaintextIn(body))
   })
 })
 

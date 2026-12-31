@@ -5,7 +5,7 @@ import { methodNotAllowed } from "../../../src/utilities/responses.js"
 /**
  * `/admin/apps/:app_uuid` — one app's details, secrets, licensing and pricing.
  * Each section is a fragment that reloads on its own event. A new secret is
- * shown in the message area, outside the list, so a refresh cannot remove it.
+ * added to its own area, so neither a refresh nor a row action can erase it.
  */
 export const onRequestGet: Handler<"app_uuid"> = async (context) => {
   const base = apiBase(String(context.params.app_uuid))
@@ -22,13 +22,14 @@ export const onRequestGet: Handler<"app_uuid"> = async (context) => {
         <div hx-get="${base}/secrets/list" hx-trigger="load, appSecretsChanged from:body" hx-swap="innerHTML">
           <p>Loading secrets...</p>
         </div>
-        <form hx-post="${base}/secrets/create" hx-target="#app-secrets-message" hx-swap="innerHTML" hx-disable=".btn-safe">
+        <form hx-post="${base}/secrets/create" hx-target="#app-new-secret" hx-swap="afterbegin" hx-disable=".btn-safe">
           <div class="form-group">
             <label for="app-secret-name">New secret name</label>
             <input type="text" id="app-secret-name" name="secret_name" maxlength="100" required>
           </div>
           <button type="submit" class="btn-safe">Add secret</button>
         </form>
+        <div id="app-new-secret" class="result-area"></div>
         <div id="app-secrets-message" class="result-area"></div>
 
         <h2>Licensing</h2>

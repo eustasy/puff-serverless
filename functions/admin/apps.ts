@@ -2,7 +2,11 @@ import { appDetailsFields } from "../../src/utilities/admin-apps.js"
 import { adminPage } from "../../src/utilities/admin-page.js"
 import { methodNotAllowed } from "../../src/utilities/responses.js"
 
-/** `/admin/apps` — the operator's directory of registered apps, with registration. */
+/**
+ * `/admin/apps` — the operator's directory of registered apps, with registration.
+ * Results are added above earlier ones, so a second submission cannot erase a
+ * secret that has not been copied yet.
+ */
 export const onRequestGet: Handler = async (context) =>
   adminPage(
     context,
@@ -13,7 +17,7 @@ export const onRequestGet: Handler = async (context) =>
         </div>
 
         <h2>Register an app</h2>
-        <form hx-post="/api/admin/apps/create" hx-target="#apps-message" hx-swap="innerHTML" hx-disable=".btn-safe">
+        <form hx-post="/api/admin/apps/create" hx-target="#apps-message" hx-swap="afterbegin" hx-disable=".btn-safe">
           <div class="form-group">
             <label for="app-client-id">Client ID</label>
             <input type="text" id="app-client-id" name="client_id" minlength="3" maxlength="64" aria-describedby="app-client-id-hint" required>

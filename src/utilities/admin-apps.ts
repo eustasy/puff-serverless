@@ -62,6 +62,21 @@ export async function auditApp(
   })
 }
 
+/**
+ * Records that a secret was issued. Unlike {@link auditApp} it never throws:
+ * the secret is already stored and its plaintext cannot be read again, so the
+ * operator must still be shown it. Returns whether the entry was written.
+ */
+export async function auditIssuedSecret(...args: Parameters<typeof auditApp>): Promise<boolean> {
+  try {
+    await auditApp(...args)
+    return true
+  } catch (error) {
+    console.error(`Could not audit ${args[1]} for app ${args[2].app_uuid}:`, error)
+    return false
+  }
+}
+
 export const apiBase = (app_uuid: string): string => `/api/admin/apps/${encodeURIComponent(app_uuid)}`
 export const pageUrl = (app_uuid: string): string => `/admin/apps/${encodeURIComponent(app_uuid)}`
 
@@ -69,18 +84,19 @@ export const pageUrl = (app_uuid: string): string => `/admin/apps/${encodeURICom
 export function secretOnceFragment(
   plaintext: string,
   app: { app_uuid: string; client_id: string },
-  status = 201,
-  headers: Record<string, string> = {}
+  opts: { audited: boolean; trigger: string }
 ): Response {
+  const warning = opts.audited ? "" : "<p><strong>This change could not be recorded in the audit log.</strong></p>"
   return htmlResponse(
     `<div class="result-positive">
       <p><strong>Copy this now. You won't be able to see it again.</strong></p>
       <p>Client ID: <code>${escapeHtml(app.client_id)}</code></p>
       <p>Client secret: <code class="app-secret">${escapeHtml(plaintext)}</code></p>
+      ${warning}
       <p><a href="${escapeHtml(pageUrl(app.app_uuid))}">Manage this app</a></p>
     </div>`,
-    status,
-    { ...headers, "Cache-Control": "no-store" }
+    201,
+    { "HX-Trigger": opts.trigger, "Cache-Control": "no-store" }
   )
 }
 
