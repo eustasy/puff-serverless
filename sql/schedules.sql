@@ -77,3 +77,11 @@ ALTER TABLE IF EXISTS public.audit_events SET (
      END',
     ttl_job_cron = '0 * * * *'
 );
+
+-- Expired app secrets stop working at `secret_expires_at` (verification checks
+-- it); the row is kept for 30 days so operators can still see it. Secrets with
+-- no expiry evaluate to NULL and are never deleted.
+ALTER TABLE IF EXISTS public.app_secrets SET (
+    ttl_expiration_expression = 'secret_expires_at::TIMESTAMPTZ + INTERVAL ''30 days''',
+    ttl_job_cron = '0 * * * *'
+);

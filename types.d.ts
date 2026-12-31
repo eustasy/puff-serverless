@@ -221,7 +221,6 @@ declare global {
     app_uuid: string
     app_name: string
     client_id: string
-    client_secret: string
     redirect_uris: string[]
     app_active: boolean
     app_licensing_mode: "none" | "seat" | "usage" | "floating"
@@ -229,6 +228,16 @@ declare global {
     // billed app. NULL = no trial. Read by the subscribe flow.
     app_default_trial_days: number | null
     app_created_at: Date
+  }
+
+  // `secret_value` is deliberately absent: only src/app-secrets.ts reads it.
+  interface AppSecretRow {
+    app_secret_uuid: string
+    app_uuid: string
+    secret_name: string
+    secret_created_at: Date
+    secret_last_used: Date | null
+    secret_expires_at: Date | null
   }
 
   interface OAuthGrantRow {

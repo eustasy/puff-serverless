@@ -14,6 +14,9 @@
 //     (`billing-webhook.ts`) is the layer that synchronises provider state
 //     back into these rows.
 
+import { LICENSE_TIERS_PREFIX } from "./apps.js"
+import { Rollback, runInTransaction } from "./utilities/transaction.js"
+
 export const SUBSCRIPTION_STATUSES = ["trialing", "active", "past_due", "canceled", "paused", "incomplete"] as const
 export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number]
 
@@ -204,7 +207,6 @@ async function readList<K extends string, T>(
 
 /**
  * All pricing rows for an app, cheapest interval first then tier name.
- * @public — read side for the operator/checkout UI; not yet consumed.
  */
 export async function listPricing(dbClient: DbClient, app_uuid: string): Promise<Envelope<{ pricing: BillingPricingRow[] }>> {
   return readList<"pricing", BillingPricingRow>(
@@ -233,6 +235,100 @@ export async function getPricing(
     "getPricing",
     "Could not read pricing."
   )
+}
+
+/** Whether any subscription to this tier of the app is not canceled. Throws on a DB error. */
+export async function hasLiveSubscriptionOnTier(dbClient: DbClient, app_uuid: string, tier: string): Promise<boolean> {
+  const { rows } = await dbClient.query("SELECT 1 FROM subscriptions WHERE app_uuid = $1 AND tier = $2 AND status <> 'canceled' LIMIT 1", [
+    app_uuid,
+    tier,
+  ])
+  return rows.length > 0
+}
+
+export interface PricingInput {
+  tier: string
+  /** Minor units, e.g. 3000 for 30.00. */
+  price_cents: number
+  currency: string
+  billing_interval: string
+  provider_price_id: string
+}
+
+/** What is wrong with a price, as a message for the operator, or null when it is valid. */
+export function pricingProblem(input: PricingInput): string | null {
+  if (!Number.isSafeInteger(input.price_cents) || input.price_cents < 0) {
+    return "Enter the price in cents as a whole number, for example 3000."
+  }
+  if (!/^[a-z]{3}$/.test(input.currency)) return "Currency must be a three-letter lowercase code, for example usd."
+  if (input.billing_interval !== "month" && input.billing_interval !== "year") return "The billing interval must be month or year."
+  if (!/^price_\w+$/.test(input.provider_price_id)) return "The Stripe price ID must start with price_."
+  return null
+}
+
+/**
+ * Creates or replaces the price of a tier the app declares. Applies to new
+ * checkouts and tier changes; existing subscriptions keep their provider price.
+ */
+export async function setPricing(dbClient: DbClient, app_uuid: string, input: PricingInput): Promise<Envelope> {
+  const invalid = pricingProblem(input)
+  if (invalid) return { success: false, message: invalid, status: 400 }
+  try {
+    return await runInTransaction(dbClient, async (): Promise<Envelope> => {
+      const declared = await dbClient.query(
+        "SELECT 1 FROM app_key_values WHERE app_uuid = $1 AND owner_app_uuid = $1 AND kv_key = $2 LIMIT 1",
+        [app_uuid, `${LICENSE_TIERS_PREFIX}${input.tier}`]
+      )
+      if (declared.rows.length === 0) {
+        throw new Rollback<Envelope>({ success: false, message: "Choose a tier this app declares.", status: 400 })
+      }
+      await dbClient.query(
+        `INSERT INTO billing_pricing (${PRICING_COLUMNS})
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (app_uuid, tier) DO UPDATE SET
+           price_cents = excluded.price_cents,
+           currency = excluded.currency,
+           billing_interval = excluded.billing_interval,
+           provider_price_id = excluded.provider_price_id`,
+        [crypto.randomUUID(), app_uuid, input.tier, input.price_cents, input.currency, input.billing_interval, input.provider_price_id]
+      )
+      return { success: true, status: 200 }
+    })
+  } catch (error) {
+    console.error("Error in setPricing:", error)
+    return {
+      error: true,
+      message: "Could not save the price.",
+      details: error instanceof Error ? error.message : String(error),
+      status: 500,
+    }
+  }
+}
+
+/** Removes a tier's price. Refused while a subscription on the tier is live. */
+export async function removePricing(dbClient: DbClient, app_uuid: string, tier: string): Promise<Envelope> {
+  try {
+    return await runInTransaction(dbClient, async (): Promise<Envelope> => {
+      if (await hasLiveSubscriptionOnTier(dbClient, app_uuid, tier)) {
+        throw new Rollback<Envelope>({
+          success: false,
+          message: "This price is in use by a current subscription, so it cannot be removed.",
+          status: 409,
+        })
+      }
+      const { rowCount } = await dbClient.query("DELETE FROM billing_pricing WHERE app_uuid = $1 AND tier = $2", [app_uuid, tier])
+      if (!rowCount) throw new Rollback<Envelope>({ success: false, message: "Price not found.", status: 404 })
+      return { success: true, status: 200 }
+    })
+  } catch (error) {
+    console.error("Error in removePricing:", error)
+    return {
+      error: true,
+      message: "Could not remove the price.",
+      details: error instanceof Error ? error.message : String(error),
+      status: 500,
+    }
+  }
 }
 
 // --- Customers -------------------------------------------------------------

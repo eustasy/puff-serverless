@@ -11,6 +11,7 @@ Tasks that need doing intermittently — not on every deploy, but as part of run
   - [Adding a new listener](#adding-a-new-listener)
 - [OAuth signing-key rotation](#oauth-signing-key-rotation)
 - [Registering a new app](#registering-a-new-app)
+  - [Rotating a client secret](#rotating-a-client-secret)
 - [Adding a federated login provider](#adding-a-federated-login-provider)
   - [GitHub](#github)
   - [Google](#google)
@@ -78,14 +79,14 @@ Account and organisation actions emit structured events through `src/hooks/`. Th
 
 ### What gets audited
 
-Every event is one of the named constants in `src/hooks/events.ts`. Account events (`account.*`) cover registration, login success/failure, logout, email changes, password changes and resets, 2FA setup and disable, passkey deletion, and external-identity link/unlink. Organisation events (`org.*`) cover create/update/enable/disable/delete, member add/invite/remove/role-change, invitation accept/revoke, team CRUD and team-member management, and entitlement set/remove at org/team/user grain.
+Every event is one of the named constants in `src/hooks/events.ts`. Account events (`account.*`) cover registration, login success/failure, logout, email changes, password changes and resets, 2FA setup and disable, passkey deletion, and external-identity link/unlink. Organisation events (`org.*`) cover create/update/enable/disable/delete, member add/invite/remove/role-change, invitation accept/revoke, team CRUD and team-member management, and entitlement set/remove at org/team/user grain. App events (`app.*`) cover registration, updates, enable/disable, client secrets, licensing and pricing.
 
 Every event has a default severity (`debug` < `info` < `notice` < `warning` < `alert` < `critical`) baked into `DEFAULT_SEVERITY` in the same file. Tiering rule of thumb:
 
 - **`info`** — routine, expected, high-volume (logins, verification resends).
 - **`notice`** — meaningful state change (member added, email changed, team created).
 - **`warning`** — failed attempt or suspicious action (failed login).
-- **`alert`** — security-sensitive change (password change, 2FA disabled, org deleted).
+- **`alert`** — security-sensitive change (password change, 2FA disabled, org deleted, app secret added or revoked).
 
 Severities are codified centrally so adding a new event without assigning one is a typecheck error. Override per call site via the `event_severity` field on the emit payload when the context warrants escalation.
 
@@ -207,60 +208,29 @@ Both write an audit event (`oauth.signing_key.rotated` / `oauth.signing_key.reti
 
 ## Registering a new app
 
-"App" here means an OAuth client — a downstream service that logs its users in with Puff. There is no operator UI for this; registration is direct DB access. Apps are **globally registered**, not org-owned — any org can grant its users entitlements for any registered app (see [Hierarchy.md → Apps & licensing](Hierarchy.md#apps--licensing)).
+"App" here means an OAuth client — a downstream service that logs its users in with Puff. Apps are **globally registered**, not org-owned — any org can grant its users entitlements for any registered app (see [Hierarchy.md → Apps & licensing](Hierarchy.md#apps--licensing)).
 
-1. **Pick a client_id.** It must be unique across all apps. Convention: a short, hostname-like identifier (e.g. `my-app`).
-2. **Generate a client_secret.** Any high-entropy random string is fine — 32+ bytes base64-encoded works. Save the plaintext; you'll hand it to the app's operator and never see it again (Puff stores only the hash).
-3. **Hash the secret** using Puff's hashing module:
+Apps are managed at `/admin/apps`. It is not linked from the account page, and only users listed in `OPERATOR_USER_UUIDS` can use it.
 
-   ```sh
-   # From a Node REPL in the repo root:
-   node --input-type=module -e "
-     import('./src/utilities/hashing.js').then(async ({ puff_hashing_password, PREFERRED_PASSWORD_ALGO }) => {
-       const hash = await puff_hashing_password('<the plaintext secret>')
-       console.log(hash)
-     })
-   "
-   ```
-
-   The output is the hash string to store. **Don't store the plaintext anywhere.**
-
-4. **Insert the row.** All apps must declare a licensing mode at registration — one of `'none'`, `'seat'`, `'usage'`, `'floating'`. See [Hierarchy.md → Apps & licensing](Hierarchy.md#apps--licensing) for what each mode means.
-
-   ```sql
-   INSERT INTO apps (
-     app_uuid, app_name, client_id, client_secret,
-     redirect_uris, app_active, app_licensing_mode
-   )
-   VALUES (
-     gen_random_uuid(),
-     'My App',
-     'my-app',
-     '<the hash from step 3>',
-     ARRAY['https://my-app.example.com/oauth/callback'],
-     TRUE,
-     'none'
-   )
-   RETURNING app_uuid;
-   ```
-
-5. **(For `seat` / `floating` modes only)** Seed the app's self-owned defaults — the tiers it offers, the perms it declares, the default floating-pool size. These live in `app_key_values` as `(subject = app, owner = app, key = …)`:
-
-   ```sql
-   INSERT INTO app_key_values (app_uuid, owner_app_uuid, kv_key, kv_value)
-   VALUES
-     ('<app_uuid>', '<app_uuid>', 'license:tiers:basic', 'Basic'),
-     ('<app_uuid>', '<app_uuid>', 'license:tiers:pro', 'Pro'),
-     ('<app_uuid>', '<app_uuid>', 'license:perms:read', 'Read access'),
-     ('<app_uuid>', '<app_uuid>', 'license:perms:write', 'Write access'),
-     ('<app_uuid>', '<app_uuid>', 'license:floating:max', '10');
-   ```
-
-6. **Hand the credentials to the app's operator** — `client_id` (public) + `client_secret` (the plaintext from step 2, **once**).
+1. **Register the app** with a client ID, name, redirect URIs and licensing mode. The client ID cannot be changed later. Redirect URIs must match exactly what the app sends, and must use `https` except on localhost.
+2. **Copy the client secret.** Puff generates it, shows it once and stores only a hash. Give the client ID and secret to the app's operator.
+3. **Set up licensing**, for any mode other than `none`. Add the app's tiers and permissions and, for `floating`, a default pool size.
+4. **Add a price for each tier** so organisations can subscribe. Create the price in Stripe first — see [Deployment.md → Configure products and prices](Deployment.md#configure-products-and-prices).
 
 Org admins can now grant entitlements for the app under `functions/api/organisations/[org_uuid]/apps/[app_uuid]/...`, gated by `org:entitlements:write`. The app authenticates against `/oauth/token` with HTTP Basic or body params and uses the standard OAuth 2.1 Authorization Code + PKCE flow ([Architecture.md → OAuth 2.1 / OIDC endpoints](Architecture.md#oauth-21--oidc-endpoints-puff-as-provider)).
 
-To disable an app, set `app_active = FALSE`. The change is reversible and doesn't cascade — existing grants stay in place but new authorization requests are rejected.
+To stop an app, use **Disable** on its page. This is reversible and doesn't cascade — existing grants stay in place, but the app can no longer authenticate and new authorization requests are rejected. Apps cannot be deleted from the page, because deletion cascades into their licensing, pricing and subscriptions.
+
+### Rotating a client secret
+
+An app can have up to five active secrets, so it can be rotated without an outage:
+
+1. On the app's page, add a secret and copy it.
+2. Deploy the new secret to the app.
+3. Select **Expire in 7 days** on the old secret.
+4. Check that the old secret's last-used time has stopped moving before it expires. The time is updated at most every five minutes.
+
+If a secret has leaked, add a replacement and select **Revoke** on the leaked one. It stops working immediately. Expired secrets are deleted after 30 days.
 
 ## Adding a federated login provider
 

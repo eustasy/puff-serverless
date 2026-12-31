@@ -47,6 +47,7 @@ $PSQL < sql/organisation_invitations.sql
 
 # 3. apps (no FK deps; can land any time after users)
 $PSQL < sql/apps.sql
+$PSQL < sql/app_secrets.sql   # depends on apps
 
 # 4. The six KV tables (depend on users, organisations, and apps)
 $PSQL < sql/user_key_values.sql
@@ -216,17 +217,9 @@ After saving, copy the **Signing secret** (`whsec_…`) shown on the endpoint de
 
 ### Configure products and prices
 
-For each app registered in Puff, create a Stripe Product (one per app) and one or more Prices (one per tier). Then seed the `billing_pricing` table with a row per `(app_uuid, tier)`, setting `provider_price_id` to the Stripe Price ID (`price_…`):
+For each app registered in Puff, create a Stripe Product (one per app) and one or more Prices (one per tier). Then open the app on `/admin/apps`, add its tiers under **Licensing**, and add each tier's price under **Pricing** with its Stripe Price ID (`price_…`). Enter the price in cents. Prices are billed by `month` or `year`; no other interval is accepted.
 
-```sql
-INSERT INTO billing_pricing
-  (pricing_uuid, app_uuid, tier, price_cents, currency, billing_interval, provider_price_id)
-VALUES
-  (gen_random_uuid(), '<app_uuid>', 'basic', 1000, 'usd', 'month', 'price_…'),
-  (gen_random_uuid(), '<app_uuid>', 'pro',   3000, 'usd', 'month', 'price_…');
-```
-
-`billing_interval` is free-form — it mirrors whatever Stripe's Price has configured and is shown in the billing UI. For `usage`-mode apps, create a **Billing Meter** in the Stripe Dashboard (Billing → Meters → Create meter) and note the `event_name` — it must match the `metric` string your apps send to `POST /api/billing/usage/[app_uuid]`. No `billing_pricing` row is required for pure usage-metered apps if there is no fixed per-seat price component.
+For `usage`-mode apps, create a **Billing Meter** in the Stripe Dashboard (Billing → Meters → Create meter) and note the `event_name` — it must match the `metric` string your apps send to `POST /api/billing/usage/[app_uuid]`. No `billing_pricing` row is required for pure usage-metered apps if there is no fixed per-seat price component.
 
 ### Billing-contact email and the hourly cron
 
@@ -307,7 +300,7 @@ After the first deploy, verify each surface works end-to-end. The audit log (`au
 - **Enable 2FA** → QR code renders inline (SVG, not a `data:` URL); `account.2fa.setup.verified` row.
 - **`/.well-known/jwks.json`** returns the active public JWK.
 - **`/.well-known/openid-configuration`** advertises endpoints matching your `APP_URL`.
-- **Row-Level TTL is installed** — `SHOW SCHEDULES;` lists one `row-level-ttl` schedule for each of `totp_used_codes`, `app_floating_sessions`, `sessions`, `tokens`, `audit_events`. Recent runs: `WITH x AS (SHOW JOBS) SELECT * FROM x WHERE job_type = 'ROW LEVEL TTL' ORDER BY created DESC LIMIT 20;`
+- **Row-Level TTL is installed** — `SHOW SCHEDULES;` lists one `row-level-ttl` schedule for each of `totp_used_codes`, `app_floating_sessions`, `sessions`, `tokens`, `audit_events`, `app_secrets`. Recent runs: `WITH x AS (SHOW JOBS) SELECT * FROM x WHERE job_type = 'ROW LEVEL TTL' ORDER BY created DESC LIMIT 20;`
 - **Worker cron is registered** — `wrangler deploy` prints `Cron Triggers: 0 0 * * *`. The daily tick drives `maybeRotateSigningKey` (see [Operations.md → OAuth signing-key rotation](Operations.md#oauth-signing-key-rotation)); it rotates the key once it is older than `OAUTH_KEY_ROTATION_INTERVAL_DAYS` (default 7), so the first rotation after seeding KV lands a week later.
 - **HTTP response headers** — `curl -I https://auth.example.com/` shows the CSP, HSTS, and Reporting-Endpoints headers from `public/_headers`.
 - **Federated login** (if configured) — clicking each provider button lands at the provider, returns to `/login/<provider>/callback`, and either creates an account, logs in, or links the identity.

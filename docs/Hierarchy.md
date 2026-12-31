@@ -85,7 +85,7 @@ This is deliberate: organisations are not given customisable role sets. The cust
 
 ## Apps & licensing
 
-`apps` is the table of registered OAuth clients. `app_uuid` PK, `app_name`, `client_id` (UNIQUE — the public OAuth identifier), `client_secret` (hashed via `src/utilities/hashing.ts`), `redirect_uris STRING[]` (exact-match allowlist), `app_active` (reversible disable), `app_licensing_mode`, `app_created_at`. **No FK to organisations** — apps are global. Registration is an operator action via direct DB access until the operator UI lands; see [Operations.md → Registering a new app](Operations.md#registering-a-new-app).
+`apps` is the table of registered OAuth clients. `app_uuid` PK, `app_name`, `client_id` (UNIQUE — the public OAuth identifier), `redirect_uris STRING[]` (exact-match allowlist), `app_active` (reversible disable), `app_licensing_mode`, `app_created_at`. **No FK to organisations** — apps are global. Client secrets are hashed rows in `app_secrets`, several per app, each with an optional expiry. Operators manage apps at `/admin/apps`; see [Operations.md → Registering a new app](Operations.md#registering-a-new-app).
 
 Every app declares a **licensing mode** at registration (`app_licensing_mode`, CHECK-constrained):
 

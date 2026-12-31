@@ -1,14 +1,12 @@
 // Domain module for the `apps` table — registered OAuth clients. Apps are
-// globally registered by the operator (no org FK); the management UI is
-// out-of-scope for the current phase, so this module only exposes the read
-// side needed by the OAuth endpoints. CRUD for the operator UI can be added
-// later without disturbing these functions.
+// globally registered by the operator (no org FK). The OAuth endpoints use the
+// active-only reads; the operator pages (functions/api/admin/apps/) use the
+// writes and `readAppForOperator`, which also sees disabled apps.
 //
-// Client secrets are stored hashed in the same `hash:salt` format as user
-// passwords (see src/passwords.ts) using the project-wide preferred algorithm,
-// so the hashing utilities transfer over directly.
+// Client secrets live in `app_secrets` — see src/app-secrets.ts.
 
-import { PREFERRED_PASSWORD_ALGO, puff_hashing_password } from "./utilities/hashing.js"
+import { generateAppSecret, insertAppSecret, matchAppSecret } from "./app-secrets.js"
+import { runInTransaction } from "./utilities/transaction.js"
 
 /**
  * The four licensing modes an app can declare. `none` skips all license
@@ -23,7 +21,6 @@ export type AppLicensingMode = (typeof LICENSING_MODES)[number]
 
 /**
  * Type guard for user-supplied licensing mode strings.
- * @public — staged for the operator/validation layer; not yet consumed.
  */
 export function isAppLicensingMode(value: unknown): value is AppLicensingMode {
   return typeof value === "string" && (LICENSING_MODES as readonly string[]).includes(value)
@@ -40,8 +37,7 @@ export const LICENSE_TIERS_PREFIX = "license:tiers:"
 export const LICENSE_PERMS_PREFIX = "license:perms:"
 export const PERM_PREFIX = "perm:"
 
-const APP_COLUMNS =
-  "app_uuid, app_name, client_id, client_secret, redirect_uris, app_active, app_licensing_mode, app_default_trial_days, app_created_at"
+const APP_COLUMNS = "app_uuid, app_name, client_id, redirect_uris, app_active, app_licensing_mode, app_default_trial_days, app_created_at"
 
 /**
  * Shared body of {@link readApp} and {@link readAppByClientId}: reads one active
@@ -92,13 +88,11 @@ export async function readAppByClientId(dbClient: DbClient, client_id: string): 
 }
 
 /**
- * Verify a candidate client_secret against the stored hash for an app. Mirrors
- * verifyPassword: the stored value is `hash:salt`, the candidate is re-hashed
- * with the same salt and the project's preferred algorithm, then compared.
+ * Verify a candidate client_secret against every live secret the app holds.
  *
- * Returns `verified: false` (not an error) for a wrong secret or an
- * unrecognised stored format, so the caller decides whether to surface a 401
- * or a generic invalid-client OAuth error.
+ * Returns `verified: false` (not an error) for an unknown app or a wrong
+ * secret, so the caller decides whether to surface a 401 or a generic
+ * invalid-client OAuth error.
  */
 export async function verifyAppCredentials(
   dbClient: DbClient,
@@ -110,37 +104,15 @@ export async function verifyAppCredentials(
     if (lookup.error) {
       return { error: true, message: lookup.message, status: 500 }
     }
-    if (!lookup.success) {
-      return { success: true, verified: false, app: null, status: 200 }
-    }
-    const stored = lookup.app.client_secret
-    const sep = stored.indexOf(":")
-    if (sep < 0) {
-      return { success: true, verified: false, app: null, status: 200 }
-    }
-    const stored_hash = stored.slice(0, sep)
-    const salt = stored.slice(sep + 1)
-    const { hash: candidate_hash } = await puff_hashing_password(client_secret, salt, PREFERRED_PASSWORD_ALGO)
-    return {
-      success: true,
-      verified: candidate_hash === stored_hash,
-      app: candidate_hash === stored_hash ? lookup.app : null,
-      status: 200,
-    }
+    const verified = lookup.success && (await matchAppSecret(dbClient, lookup.app.app_uuid, client_secret))
+    return { success: true, verified, app: verified ? lookup.app : null, status: 200 }
   } catch (error) {
-    console.error("Error in verifyAppCredentials:", error)
-    return {
-      error: true,
-      message: "Could not verify app credentials.",
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
+    return dbError("verifyAppCredentials", "Could not verify app credentials.", error)
   }
 }
 
 /**
- * List all apps (active and disabled). Intended for the future operator
- * management UI, not the OAuth endpoints.
+ * List all apps (active and disabled), for the operator pages.
  */
 export async function listApps(dbClient: DbClient): Promise<Envelope<{ apps: AppRow[] }>> {
   try {
@@ -162,14 +134,84 @@ export async function listApps(dbClient: DbClient): Promise<Envelope<{ apps: App
   }
 }
 
+/** The settings an operator can change after registration. */
+export interface AppDetails {
+  app_name: string
+  redirect_uris: string[]
+  app_licensing_mode: AppLicensingMode
+  app_default_trial_days: number | null
+}
+
 /**
- * Hash a plain-text client_secret using the project's preferred password
- * algorithm and storage format (`hash:salt`). Exposed so the operator
- * registration flow (direct DB or future UI) can produce a valid secret row.
+ * Register an app together with its first client secret. `details` must already
+ * be validated. The returned `plaintext` secret cannot be read again.
  */
-export async function hashClientSecret(client_secret: string): Promise<{ stored: string; algo: string }> {
-  const { hash, salt, algo } = await puff_hashing_password(client_secret)
-  return { stored: `${hash}:${salt}`, algo }
+export async function createApp(
+  dbClient: DbClient,
+  client_id: string,
+  details: AppDetails
+): Promise<Envelope<{ app_uuid: string; plaintext: string }>> {
+  const app_uuid = crypto.randomUUID()
+  try {
+    const secret = await generateAppSecret()
+    await runInTransaction(dbClient, async () => {
+      await dbClient.query(
+        `INSERT INTO apps (app_uuid, app_name, client_id, redirect_uris, app_licensing_mode, app_default_trial_days)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [app_uuid, details.app_name, client_id, details.redirect_uris, details.app_licensing_mode, details.app_default_trial_days]
+      )
+      await insertAppSecret(dbClient, app_uuid, "Initial", secret)
+    })
+    return { success: true, app_uuid, plaintext: secret.plaintext, status: 201 }
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "23505") {
+      return { success: false, message: "That client ID is already in use.", status: 409 }
+    }
+    return dbError("createApp", "Could not register the app.", error)
+  }
+}
+
+/** Read an app whether or not it is active. Operator pages only: OAuth must use {@link readApp}. */
+export async function readAppForOperator(dbClient: DbClient, app_uuid: string): Promise<Envelope<{ app: AppRow }>> {
+  try {
+    const { rows } = await dbClient.query(`SELECT ${APP_COLUMNS} FROM apps WHERE app_uuid = $1 LIMIT 1`, [app_uuid])
+    if (rows.length === 0) return APP_NOT_FOUND
+    return { success: true, app: rows[0], status: 200 }
+  } catch (error) {
+    return dbError("readAppForOperator", "Could not read app.", error)
+  }
+}
+
+/** Replace an app's editable details. `client_id` is fixed at registration. */
+export async function updateApp(dbClient: DbClient, app_uuid: string, details: AppDetails): Promise<Envelope> {
+  return await updateAppRow(
+    dbClient,
+    "updateApp",
+    `UPDATE apps SET app_name = $2, redirect_uris = $3, app_licensing_mode = $4, app_default_trial_days = $5
+     WHERE app_uuid = $1`,
+    [app_uuid, details.app_name, details.redirect_uris, details.app_licensing_mode, details.app_default_trial_days]
+  )
+}
+
+/** Enable or disable an app. A disabled app cannot authenticate or start new authorizations. */
+export async function setAppActive(dbClient: DbClient, app_uuid: string, active: boolean): Promise<Envelope> {
+  return await updateAppRow(dbClient, "setAppActive", "UPDATE apps SET app_active = $1 WHERE app_uuid = $2", [active, app_uuid])
+}
+
+const APP_NOT_FOUND = { success: false, message: "App not found.", status: 404 } as const
+
+async function updateAppRow(dbClient: DbClient, label: string, sql: string, values: unknown[]): Promise<Envelope> {
+  try {
+    const { rowCount } = await dbClient.query(sql, values)
+    return rowCount ? { success: true, status: 200 } : APP_NOT_FOUND
+  } catch (error) {
+    return dbError(label, "Could not update the app.", error)
+  }
+}
+
+function dbError(label: string, message: string, error: unknown): { error: true; message: string; details: string; status: 500 } {
+  console.error(`Error in ${label}:`, error)
+  return { error: true, message, details: error instanceof Error ? error.message : String(error), status: 500 }
 }
 
 /**
@@ -212,7 +254,6 @@ async function listAppLicenseEntries(
  * convention — the key suffix is the tier identifier (the value users get
  * granted in `license:tier`), the value is the human-readable label or
  * description. Returns an empty list when the app has not declared any.
- * @public — read side for the operator UI (out of scope this phase).
  */
 export async function listAppTiers(dbClient: DbClient, app_uuid: string): Promise<Envelope<{ tiers: { name: string; label: string }[] }>> {
   const result = await listAppLicenseEntries(dbClient, app_uuid, LICENSE_TIERS_PREFIX, "listAppTiers", "Could not list app tiers.")
