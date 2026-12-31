@@ -15,7 +15,7 @@
 --
 -- Requires CockroachDB v23.1+ (`ttl_expiration_expression`). On older
 -- versions, skip this file and run `runScheduledCleanup` from a Worker
--- cron instead — see docs/plans/phase-8-cron.md.
+-- cron instead — see docs/Operations.md → Manual cleanup.
 --
 -- Idempotent: `ALTER TABLE … SET` just re-applies the same parameters, so
 -- re-running this file is safe. To remove a table's TTL: `ALTER TABLE …
