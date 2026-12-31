@@ -465,7 +465,7 @@ The schema's `provider` column is a plain `TEXT` field — it stores `"stripe"` 
 
 ### Known gaps and deferred work
 
-Operators should be aware of the following limitations that are not yet implemented:
+Operators should be aware of the following limitations that are not yet implemented (planned billing work is listed in [plans/billing-backlog.md](plans/billing-backlog.md)):
 
 - **Puff-originated dunning emails.** Puff does not send its own emails to `billing`-role members on payment failure or upcoming renewal. Stripe's built-in dunning does reach the resolved customer email (see [Billing-contact email](#billing-contact-email)), and access is cut off immediately on failure; a Puff-side mailer that notifies all billing-role members is deferred.
 - **Operator endpoints.** Read-only dashboards exist — `GET /api/admin/billing/subscriptions` (all subscriptions across orgs) and `GET /api/admin/billing/usage` (rollups, optional `?org_uuid=`), behind the `OPERATOR_USER_UUIDS` gate. **Comp seats** are handled with a Stripe 100%-off coupon (Puff sees a normal `active` subscription — no special status); **manual invoices** are raised in the Stripe Dashboard and flow into Puff via the webhook's customer fallback. Neither needs a Puff write endpoint.
