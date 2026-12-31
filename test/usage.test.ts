@@ -43,6 +43,7 @@ describe("recordUsageEvent", () => {
     expect(values).toContain("idem-abc123")
     // The same statement keeps the day's rollup up to date.
     expect(text).toMatch(/INSERT INTO usage_rollups[\s\S]*FROM event/)
+    expect(text).toMatch(/last_quantity = CASE WHEN excluded\.last_at >= usage_rollups\.last_at/)
   })
 
   it("returns success (not an error) when the idempotency_key already exists", async () => {

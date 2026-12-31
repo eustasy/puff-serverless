@@ -5,14 +5,24 @@
 // for an org it has a subscription with. Idempotency is enforced downstream by
 // the unique `(app_uuid, idempotency_key)` constraint, so retries are safe.
 //
+// The reply says where the organisation stands on that metric, and GET asks the
+// same without reporting anything. The app is expected to stop when `blocked`;
+// Puff keeps recording, so the figures stay true.
+//
 // JSON in / JSON out (machine endpoint):
-//   body: { org_uuid, user_uuid?, metric, quantity, occurred_at, idempotency_key }
-//   200  { recorded: true, event_uuid }
+//   GET  ?org_uuid=&metric=
+//     200  { metric, state, reason, used, remaining }
+//   POST { org_uuid, user_uuid?, metric, quantity, occurred_at, idempotency_key }
+//     200  { recorded: true, event_uuid, metric, state, reason, used, remaining }
+//          without the last five when the app has no charge for the metric, or
+//          they could not be worked out
 //   4xx  { error: "..." }
 
 import { parseBasicAuth } from "../../../../src/utilities/oauth-token.js"
 import { verifyAppCredentials } from "../../../../src/apps.js"
 import { getSubscriptionForApp } from "../../../../src/billing.js"
+import { sendBudgetWarnings, usageState, type UsageState } from "../../../../src/budgets.js"
+import { withOwnConnection } from "../../../../src/utilities/own-connection.js"
 import { recordUsageEvent } from "../../../../src/usage.js"
 import { emitFromContext } from "../../../../src/hooks/dispatch.js"
 import { EVENTS } from "../../../../src/hooks/events.js"
@@ -24,27 +34,36 @@ function json(body: unknown, status: number, headers: HeadersInit = {}): Respons
   })
 }
 
+/** The app whose credentials (HTTP Basic) were sent, which may only ask about itself. */
+async function authenticate(context: Parameters<Handler<"app_uuid">>[0]): Promise<AppRow | Response> {
+  const refused = (error: string) => json({ error }, 401, { "WWW-Authenticate": 'Basic realm="billing"' })
+  const basic = parseBasicAuth(context.request.headers.get("Authorization"))
+  if (!basic) return refused("client credentials required")
+  const creds = await verifyAppCredentials(context.data.dbClient!, basic.client_id, basic.client_secret)
+  if (creds.error || !creds.success || !creds.verified || !creds.app) return refused("invalid client credentials")
+  if (creds.app.app_uuid !== String(context.params.app_uuid)) return json({ error: "credentials do not match this app" }, 403)
+  return creds.app
+}
+
+const stateFields = ({ metric, state, reason, used, remaining }: UsageState): UsageState => ({ metric, state, reason, used, remaining })
+
+export const onRequestGet: Handler<"app_uuid"> = async (context) => {
+  const app = await authenticate(context)
+  if (app instanceof Response) return app
+  const { searchParams } = new URL(context.request.url)
+  const org_uuid = searchParams.get("org_uuid")
+  const metric = searchParams.get("metric")
+  if (!org_uuid) return json({ error: "org_uuid is required" }, 400)
+  if (!metric) return json({ error: "metric is required" }, 400)
+  const result = await usageState(context.data.dbClient!, app, org_uuid, metric)
+  return result.success ? json(stateFields(result), 200) : json({ error: result.message }, result.status)
+}
+
 export const onRequestPost: Handler<"app_uuid"> = async (context) => {
   const dbClient = context.data.dbClient!
-  const app_uuid = String(context.params.app_uuid)
-
-  // --- Authenticate by app credentials (HTTP Basic) ---
-  const basic = parseBasicAuth(context.request.headers.get("Authorization"))
-  if (!basic) {
-    return json({ error: "client credentials required" }, 401, {
-      "WWW-Authenticate": 'Basic realm="billing"',
-    })
-  }
-  const creds = await verifyAppCredentials(dbClient, basic.client_id, basic.client_secret)
-  if (creds.error || !creds.success || !creds.verified || !creds.app) {
-    return json({ error: "invalid client credentials" }, 401, {
-      "WWW-Authenticate": 'Basic realm="billing"',
-    })
-  }
-  // An app may only report its own usage.
-  if (creds.app.app_uuid !== app_uuid) {
-    return json({ error: "credentials do not match this app" }, 403)
-  }
+  const app = await authenticate(context)
+  if (app instanceof Response) return app
+  const { app_uuid } = app
 
   // --- Parse + validate body ---
   let body: Record<string, unknown>
@@ -100,11 +119,23 @@ export const onRequestPost: Handler<"app_uuid"> = async (context) => {
     event_metadata: { metric, idempotency_key },
   })
 
-  return json({ recorded: true, event_uuid: result.event_uuid }, result.status)
+  const recorded = { recorded: true, event_uuid: result.event_uuid }
+  const standing = await usageState(dbClient, app, org_uuid, metric)
+  // The report is stored either way, so a failure here must not make the app send it again.
+  if (!standing.success) return json(recorded, result.status)
+  if (standing.reason === "budget") {
+    const { env } = context
+    context.waitUntil(
+      withOwnConnection(env, "Budget check", async (ownClient) => {
+        await sendBudgetWarnings(ownClient, env, app, org_uuid)
+      })
+    )
+  }
+  return json({ ...recorded, ...stateFields(standing) }, result.status)
 }
 
 export const onRequest: Handler = async () =>
   new Response(JSON.stringify({ error: "method not allowed" }), {
     status: 405,
-    headers: { "Content-Type": "application/json", "Allow": "POST" },
+    headers: { "Content-Type": "application/json", "Allow": "GET, POST" },
   })

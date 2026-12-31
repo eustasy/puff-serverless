@@ -70,6 +70,8 @@ export const EVENTS = {
   OAUTH_SIGNING_KEY_ROTATION_FAILED: "oauth.signing_key.rotation.failed",
   OAUTH_SIGNING_KEY_RETIRED_PROMOTED: "oauth.signing_key.retired.promoted",
 
+  BILLING_BUDGET_REACHED: "billing.budget.reached",
+  BILLING_BUDGET_SET: "billing.budget.set",
   BILLING_CUSTOMER_CREATED: "billing.customer.created",
   BILLING_INVOICE_ISSUED: "billing.invoice.issued",
   BILLING_INVOICE_PAID: "billing.invoice.paid",
@@ -162,6 +164,8 @@ export const DEFAULT_SEVERITY: Record<EventType, HookSeverity> = {
   "oauth.signing_key.rotation.failed": "critical",
   "oauth.signing_key.retired.promoted": "alert",
 
+  "billing.budget.reached": "warning",
+  "billing.budget.set": "notice",
   "billing.customer.created": "notice",
   "billing.invoice.issued": "notice",
   "billing.invoice.paid": "notice",

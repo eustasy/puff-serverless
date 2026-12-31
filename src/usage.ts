@@ -86,11 +86,13 @@ export async function recordUsageEvent(dbClient: DbClient, input: RecordUsageEve
         ON CONFLICT (app_uuid, idempotency_key) DO NOTHING
         RETURNING event_uuid, app_uuid, org_uuid, metric, quantity, occurred_at
       ), rollup AS (
-        INSERT INTO usage_rollups (app_uuid, org_uuid, metric, day, quantity, max_quantity)
-        SELECT app_uuid, org_uuid, metric, occurred_at::DATE, quantity, quantity FROM event
+        INSERT INTO usage_rollups (app_uuid, org_uuid, metric, day, quantity, max_quantity, last_quantity, last_at)
+        SELECT app_uuid, org_uuid, metric, occurred_at::DATE, quantity, quantity, quantity, occurred_at FROM event
         ON CONFLICT (app_uuid, org_uuid, metric, day) DO UPDATE SET
           quantity = usage_rollups.quantity + excluded.quantity,
-          max_quantity = greatest(usage_rollups.max_quantity, excluded.max_quantity)
+          max_quantity = greatest(usage_rollups.max_quantity, excluded.max_quantity),
+          last_quantity = CASE WHEN excluded.last_at >= usage_rollups.last_at THEN excluded.last_quantity ELSE usage_rollups.last_quantity END,
+          last_at = greatest(usage_rollups.last_at, excluded.last_at)
         RETURNING 1
       )
       SELECT event_uuid FROM event
@@ -166,20 +168,23 @@ export async function recomputeUsageRollups(dbClient: DbClient, day: Date | stri
   try {
     // Aggregate events for the day window [dayStr 00:00:00 UTC, nextDay 00:00:00 UTC).
     const query = `
-      INSERT INTO usage_rollups (app_uuid, org_uuid, metric, day, quantity, max_quantity)
+      INSERT INTO usage_rollups (app_uuid, org_uuid, metric, day, quantity, max_quantity, last_quantity, last_at)
       SELECT
         app_uuid,
         org_uuid,
         metric,
         $1::DATE AS day,
         SUM(quantity) AS quantity,
-        MAX(quantity) AS max_quantity
+        MAX(quantity) AS max_quantity,
+        (array_agg(quantity ORDER BY occurred_at DESC, received_at DESC))[1] AS last_quantity,
+        MAX(occurred_at) AS last_at
       FROM usage_events
       WHERE occurred_at >= $1::DATE
         AND occurred_at <  $1::DATE + INTERVAL '1 day'
       GROUP BY app_uuid, org_uuid, metric
       ON CONFLICT (app_uuid, org_uuid, metric, day) DO UPDATE
-        SET quantity = excluded.quantity, max_quantity = excluded.max_quantity
+        SET quantity = excluded.quantity, max_quantity = excluded.max_quantity,
+            last_quantity = excluded.last_quantity, last_at = excluded.last_at
     `
 
     const result = await dbClient.query(query, [dayStr])

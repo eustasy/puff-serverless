@@ -22,23 +22,26 @@ export interface DayWindow {
   to: string | null
 }
 
-/** What one day's reports came to. `max` is the highest single report. */
+/** What one day's reports came to. `max` is the highest single report, and `last` the latest. */
 export interface DayUse {
   day: string
   quantity: string
   max: string
+  last: string
 }
 
 // --- Dates ------------------------------------------------------------------
 
-const dayOf = (date: Date): string => date.toISOString().slice(0, 10)
+/** The UTC day of a time, as `YYYY-MM-DD`. */
+export const dayOf = (date: Date): string => date.toISOString().slice(0, 10)
 
 /** The first day of the month `count` months after the one `day` is in. */
 export function addMonths(day: string, count: number): string {
   return dayOf(new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + count, 1)))
 }
 
-function daysOfMonth(month: string): string[] {
+/** Every day of the month beginning `month`. */
+export function daysOfMonth(month: string): string[] {
   const days: string[] = []
   const date = new Date(`${month}T00:00:00Z`)
   for (; dayOf(date) < addMonths(month, 1); date.setUTCDate(date.getUTCDate() + 1)) days.push(dayOf(date))
@@ -57,13 +60,17 @@ export function dayAfter(date: Date): string {
  * unit but never more than one more block. Never falls as the quantity rises.
  */
 export function meterCost(meter: MeterPrice, quantity: string): number {
-  const used = toScaled(quantity)
+  return toWhole(meterCostExact(meter, toScaled(quantity)))
+}
+
+/** The same before rounding to whole cents, with both amounts scaled. */
+export function meterCostExact(meter: MeterPrice, used: bigint): bigint {
   const unit = toScaled(meter.unit_cents)
-  if (meter.block_size === null || meter.block_cents === null) return toWhole(multiply(used, unit))
+  if (meter.block_size === null || meter.block_cents === null) return multiply(used, unit)
   const block = toScaled(meter.block_size)
   const blockCost = BigInt(meter.block_cents) * ONE
   const rest = multiply(used % block, unit)
-  return toWhole((used / block) * blockCost + (rest < blockCost ? rest : blockCost))
+  return (used / block) * blockCost + (rest < blockCost ? rest : blockCost)
 }
 
 /** A quantity for display, e.g. `1,200` or `0.5`. */
@@ -81,8 +88,8 @@ export function describeMeter(meter: MeterPrice & { unit: string }, currency: st
 /**
  * The quantity to charge for in a month. A total is everything reported on the
  * days in the window. A level is the daily average over the whole month: each
- * day in the window counts its highest report, or the day before's when there
- * was none. `days` is in date order and may start with one from an earlier
+ * day in the window counts its highest report, or when there was none, the last
+ * report before it. `days` is in date order and may start with one from an earlier
  * month, which is the level the month began at.
  */
 export function quantityOver(type: AppMeterRow["meter_type"], month: string, days: DayUse[], window: DayWindow): string {
@@ -90,14 +97,15 @@ export function quantityOver(type: AppMeterRow["meter_type"], month: string, day
   const inMonth = daysOfMonth(month)
   let level = days
     .filter((row) => row.day < month)
-    .map((row) => toScaled(row.max))
+    .map((row) => toScaled(row.last))
     .at(-1)
   let sum = 0n
   for (const day of inMonth) {
     const report = reports.get(day)
-    if (report) level = toScaled(report.max)
+    const highest = report ? toScaled(report.max) : (level ?? 0n)
+    if (report) level = toScaled(report.last)
     if (day < window.from || (window.to !== null && day >= window.to)) continue
-    if (type === "level") sum += level ?? 0n
+    if (type === "level") sum += highest
     else if (report) sum += toScaled(report.quantity)
   }
   if (type === "total") return fromScaled(sum)
@@ -109,7 +117,8 @@ export function quantityOver(type: AppMeterRow["meter_type"], month: string, day
 export async function readDays(dbClient: DbClient, app_uuid: string, org_uuid: string, metric: string, month: string): Promise<DayUse[]> {
   // Rounded so that no quantity is returned in exponent form or with more digits than can be held.
   const { rows } = await dbClient.query(
-    `SELECT day::STRING AS day, round(quantity, 12)::STRING AS quantity, round(max_quantity, 12)::STRING AS max FROM usage_rollups
+    `SELECT day::STRING AS day, round(quantity, 12)::STRING AS quantity, round(max_quantity, 12)::STRING AS max,
+            round(last_quantity, 12)::STRING AS last FROM usage_rollups
       WHERE app_uuid = $1 AND org_uuid = $2 AND metric = $3 AND day < $5::DATE
         AND day >= COALESCE((SELECT max(day) FROM usage_rollups
                               WHERE app_uuid = $1 AND org_uuid = $2 AND metric = $3 AND day < $4::DATE), $4::DATE)
@@ -249,6 +258,8 @@ export interface MeteredSubscription {
   app_name: string
   provider_subscription_id: string
   status: SubscriptionRow["status"]
+  /** The day it began. */
+  start_day: string
   /** The first day charged for: when it began, or the day after a free trial ended. */
   from_day: string
   /** The day it ended, which is not charged for. Null while it continues. */
@@ -256,16 +267,13 @@ export interface MeteredSubscription {
 }
 
 const METERED_SUBSCRIPTIONS = `SELECT s.org_uuid, s.app_uuid, a.app_name, s.provider_subscription_id, s.status,
+    s.created_at::DATE::STRING AS start_day,
     COALESCE(s.trial_end::DATE + 1, s.created_at::DATE)::STRING AS from_day,
     CASE WHEN s.status = 'canceled' THEN COALESCE(s.canceled_at, now()::TIMESTAMP)::DATE::STRING END AS to_day
   FROM subscriptions s JOIN apps a ON a.app_uuid = s.app_uuid`
 
 /** The subscription of an organisation to an app, whatever its status. Throws on a DB error. */
-export async function readMeteredSubscription(
-  dbClient: DbClient,
-  app_uuid: string,
-  org_uuid: string
-): Promise<MeteredSubscription | null> {
+export async function readMeteredSubscription(dbClient: DbClient, app_uuid: string, org_uuid: string): Promise<MeteredSubscription | null> {
   const { rows } = await dbClient.query(`${METERED_SUBSCRIPTIONS} WHERE s.org_uuid = $1 AND s.app_uuid = $2`, [org_uuid, app_uuid])
   return rows[0] ?? null
 }
@@ -275,10 +283,38 @@ export function chargedWindow(sub: MeteredSubscription, meter: AppMeterRow): Day
   return { from: sub.from_day > meter.created_day ? sub.from_day : meter.created_day, to: sub.to_day }
 }
 
+/** The budget that applies in a month: the newest set in or before it. Throws on a DB error. */
+export async function readBudget(dbClient: DbClient, org_uuid: string, app_uuid: string, month: string): Promise<AppBudgetRow | null> {
+  const { rows } = await dbClient.query(
+    `SELECT budget_month::STRING AS budget_month, warn_cents, limit_cents FROM app_budgets
+      WHERE org_uuid = $1 AND app_uuid = $2 AND budget_month <= $3::DATE ORDER BY budget_month DESC LIMIT 1`,
+    [org_uuid, app_uuid, month]
+  )
+  if (!rows[0]) return null
+  const cents = (value: string | number | null) => (value === null ? null : Number(value))
+  return { budget_month: rows[0].budget_month, warn_cents: cents(rows[0].warn_cents), limit_cents: cents(rows[0].limit_cents) }
+}
+
+type MonthCharge = Pick<PendingCharge, "metric" | "charge_month" | "provider_subscription_id"> & { amount_cents: number }
+
+/** What an organisation has been charged for an app since a month began, whichever subscription it was for. Throws on a DB error. */
+export async function readMonthCharges(dbClient: DbClient, org_uuid: string, app_uuid: string, since: string): Promise<MonthCharge[]> {
+  const { rows } = await dbClient.query(
+    `SELECT metric, charge_month::STRING AS charge_month, provider_subscription_id, amount_cents FROM usage_charges
+      WHERE org_uuid = $1 AND app_uuid = $2 AND charge_month >= $3::DATE`,
+    [org_uuid, app_uuid, since]
+  )
+  return rows.map((row) => ({ ...row, amount_cents: Number(row.amount_cents) }))
+}
+
+const sumFor = (charges: MonthCharge[], month: string): number =>
+  charges.filter((row) => row.charge_month === month).reduce((sum, row) => sum + row.amount_cents, 0)
+
 /**
  * Stores what a subscription owes for each month that is over: from the 2nd of
  * the next month, so that late reports count, or at once when the subscription
- * has ended. Does not call the provider. Throws on a DB error.
+ * has ended. Metrics share the budget's limit in name order, and use past it is
+ * not charged for. Does not call the provider. Throws on a DB error.
  */
 export async function settleMonths(dbClient: DbClient, sub: MeteredSubscription, now: Date): Promise<void> {
   if (sub.status === "incomplete") return
@@ -288,24 +324,27 @@ export async function settleMonths(dbClient: DbClient, sub: MeteredSubscription,
   if (months.length === 0) return
   const meters = await readMeters(dbClient, sub.app_uuid)
   if (meters.length === 0) return
-  const charged = await dbClient.query(
-    `SELECT metric, charge_month::STRING AS charge_month FROM usage_charges
-      WHERE org_uuid = $1 AND app_uuid = $2 AND provider_subscription_id = $3 AND charge_month >= $4::DATE`,
-    [sub.org_uuid, sub.app_uuid, sub.provider_subscription_id, months[0]]
+  const charged = await readMonthCharges(dbClient, sub.org_uuid, sub.app_uuid, months[0]!)
+  const done = new Set(
+    charged.filter((row) => row.provider_subscription_id === sub.provider_subscription_id).map((row) => `${row.metric} ${row.charge_month}`)
   )
-  const done = new Set(charged.rows.map((row) => `${row.metric} ${row.charge_month}`))
   const currency = await appCurrency(dbClient, sub.app_uuid)
   if (!currency) {
     console.error(`settleMonths: app ${sub.app_uuid} has metered charges but no price, so its currency is not known.`)
     return
   }
   for (const month of months) {
+    const limit = (await readBudget(dbClient, sub.org_uuid, sub.app_uuid, month))?.limit_cents ?? null
+    let left = limit === null ? Number.POSITIVE_INFINITY : Math.max(0, limit - sumFor(charged, month))
     for (const meter of meters) {
       const window = chargedWindow(sub, meter)
       const empty = window.from >= addMonths(month, 1) || (window.to !== null && (window.to <= month || window.to <= window.from))
       if (empty || done.has(`${meter.metric} ${month}`)) continue
       const days = await readDays(dbClient, sub.app_uuid, sub.org_uuid, meter.metric, month)
       const quantity = quantityOver(meter.meter_type, month, days, window)
+      const cost = meterCost(meter, quantity)
+      const amount = Math.min(cost, left)
+      left -= amount
       const name = new Date(`${month}T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" })
       await dbClient.query(
         `INSERT INTO usage_charges
@@ -319,9 +358,9 @@ export async function settleMonths(dbClient: DbClient, sub: MeteredSubscription,
           month,
           sub.provider_subscription_id,
           quantity,
-          meterCost(meter, quantity),
+          amount,
           currency,
-          `${sub.app_name}: ${meter.label}, ${name} (${formatQuantity(quantity)} ${meter.unit})`,
+          `${sub.app_name}: ${meter.label}, ${name} (${formatQuantity(quantity)} ${meter.unit}${amount < cost ? ", held to your limit" : ""})`,
         ]
       )
     }
@@ -449,7 +488,7 @@ export interface ChargeEstimate {
   cents: number
 }
 
-/** What an organisation's metered use has come to so far this month. */
+/** What an organisation will be charged for its metered use so far this month. */
 export async function estimateCharges(
   dbClient: DbClient,
   app_uuid: string,
@@ -460,11 +499,16 @@ export async function estimateCharges(
     const sub = await readMeteredSubscription(dbClient, app_uuid, org_uuid)
     if (!sub || !ENTITLED_STATUSES.includes(sub.status)) return { success: true, currency: null, charges: [], status: 200 }
     const month = addMonths(dayOf(now), 0)
+    const limit = (await readBudget(dbClient, org_uuid, app_uuid, month))?.limit_cents ?? null
+    const billed = sumFor(await readMonthCharges(dbClient, org_uuid, app_uuid, month), month)
+    let left = limit === null ? Number.POSITIVE_INFINITY : Math.max(0, limit - billed)
     const charges: ChargeEstimate[] = []
     for (const meter of await readMeters(dbClient, app_uuid)) {
       const days = await readDays(dbClient, app_uuid, org_uuid, meter.metric, month)
       const quantity = quantityOver(meter.meter_type, month, days, { ...chargedWindow(sub, meter), to: dayAfter(now) })
-      charges.push({ metric: meter.metric, label: meter.label, unit: meter.unit, quantity, cents: meterCost(meter, quantity) })
+      const cents = Math.min(meterCost(meter, quantity), left)
+      left -= cents
+      charges.push({ metric: meter.metric, label: meter.label, unit: meter.unit, quantity, cents })
     }
     return { success: true, currency: await appCurrency(dbClient, app_uuid), charges, status: 200 }
   } catch (error) {

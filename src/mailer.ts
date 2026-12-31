@@ -19,6 +19,8 @@ import {
   twoFactorBypassEmail,
   organisationInvitationEmail,
   type UnderLicensedDetails,
+  budgetEmail,
+  type BudgetEmailDetails,
   underLicensedEmail,
 } from "./email-templates.js"
 
@@ -218,4 +220,15 @@ export async function sendUnderLicensedEmail(
   if (!origin) return { error: true, message: "Email delivery is not configured.", status: 500 }
   const link = `${origin}/organisations/${encodeURIComponent(details.org_uuid)}/apps/${encodeURIComponent(details.app_uuid)}`
   return sendEmail(env, { to, ...underLicensedEmail(link, details), category: "Under-licensed" })
+}
+
+export async function sendBudgetEmail(
+  env: Env,
+  to: string,
+  details: BudgetEmailDetails & { org_uuid: string; app_uuid: string }
+): Promise<Envelope> {
+  const origin = appOrigin(env)
+  if (!origin) return { error: true, message: "Email delivery is not configured.", status: 500 }
+  const link = `${origin}/organisations/${encodeURIComponent(details.org_uuid)}/apps/${encodeURIComponent(details.app_uuid)}`
+  return sendEmail(env, { to, ...budgetEmail(link, details), category: "Budget" })
 }

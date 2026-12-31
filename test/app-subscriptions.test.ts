@@ -54,7 +54,7 @@ describe("startSubscriptionCheckout", () => {
     { tier: "basic", kind: "seat" },
     { tier: "pro", kind: "floating" },
   ]
-  const dbWith = (opts: { status?: string; people?: object[]; tiers?: object[]; prices?: object[] } = {}) =>
+  const dbWith = (opts: { status?: string; people?: object[]; tiers?: object[]; prices?: object[]; meters?: object[] } = {}) =>
     new FakeDb()
       .on(/DISTINCT ON/, {
         rows: opts.people ?? [
@@ -63,6 +63,7 @@ describe("startSubscriptionCheckout", () => {
         ],
       })
       .on(/FROM subscriptions/, { rows: opts.status ? [{ status: opts.status }] : [] })
+      .on(/FROM app_meters/, { rows: opts.meters ?? [] })
       .on(/FROM app_tiers/, { rows: opts.tiers ?? tiers })
       .on(/FROM billing_pricing/, { rows: opts.prices ?? [price("basic"), price("pro")] })
 
@@ -83,6 +84,25 @@ describe("startSubscriptionCheckout", () => {
       cancelUrl: "https://no",
       metadata: { org_uuid: "o1", app_uuid: "a1" },
     })
+  })
+
+  it("needs a trial limit on every metered charge before starting a free trial", async () => {
+    const meter = (trial_allowance: string | null) => ({
+      metric: "gb",
+      unit_cents: "20",
+      block_size: null,
+      block_cents: null,
+      trial_allowance,
+    })
+    const attempt = async (meters: object[], days: number | null = 14) => {
+      const provider = fakeProvider()
+      const app = { ...input.app, app_default_trial_days: days }
+      const { status } = await startSubscriptionCheckout(dbWith({ meters }).client, provider, { ...input, app })
+      return { status, asked: vi.mocked(provider.createCheckoutSession).mock.calls.length }
+    }
+    expect(await attempt([meter("2"), meter(null)])).toEqual({ status: 409, asked: 0 })
+    expect(await attempt([meter("2")])).toEqual({ status: 200, asked: 1 })
+    expect(await attempt([meter(null)], null)).toEqual({ status: 200, asked: 1 })
   })
 
   it("always sends a quantity of 1 for a fixed-price tier", async () => {

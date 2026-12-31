@@ -15,6 +15,7 @@ import {
   providerError,
   type ProviderSubscription,
 } from "./billing.js"
+import { listMeters } from "./metering.js"
 import { maxQuantity } from "./pricing.js"
 import { dbError } from "./utilities/db-error.js"
 
@@ -137,12 +138,21 @@ export async function startSubscriptionCheckout(
     lines.push({ priceId: price.provider_price_id, quantity })
   }
 
+  const trialDays = previous && previous.status !== "incomplete" ? null : input.app.app_default_trial_days
+  if (trialDays) {
+    const meters = await listMeters(dbClient, app_uuid)
+    if (!meters.success) return meters
+    if (meters.meters.some((meter) => meter.trial_allowance === null)) {
+      return refused("This app is not ready to buy: its free trial has no limit on metered use yet.", 409)
+    }
+  }
+
   let session: ProviderCheckoutSession
   try {
     session = await provider.createCheckoutSession({
       customerId: input.customerId,
       lines,
-      trialDays: previous && previous.status !== "incomplete" ? null : input.app.app_default_trial_days,
+      trialDays,
       successUrl: input.successUrl,
       cancelUrl: input.cancelUrl,
       metadata: { org_uuid, app_uuid },

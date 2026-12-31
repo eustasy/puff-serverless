@@ -4,6 +4,7 @@
 
 import { listSubscriptionItems } from "./app-subscriptions.js"
 import { listTiers } from "./app-tiers.js"
+import { emailBillingAdmins } from "./billing-recipients.js"
 import { ENTITLED_STATUSES, getSubscriptionForApp, listPricing } from "./billing.js"
 import { emit } from "./hooks/dispatch.js"
 import { EVENTS } from "./hooks/events.js"
@@ -94,19 +95,6 @@ export async function listShortfalls(
   return { success: true, shortfalls: result.standing?.shortfalls ?? [], status: 200 }
 }
 
-/** One verified address for each owner and billing member. */
-async function billingRecipients(dbClient: DbClient, org_uuid: string): Promise<string[]> {
-  const { rows } = await dbClient.query(
-    `SELECT DISTINCT ON (om.user_uuid) om.user_uuid, e.email_address
-       FROM organisation_members om
-       JOIN emails e ON e.user_uuid = om.user_uuid AND e.is_verified = TRUE
-      WHERE om.org_uuid = $1 AND om.role IN ('owner', 'billing')
-      ORDER BY om.user_uuid, e.is_primary DESC, e.email_address ASC`,
-    [org_uuid]
-  )
-  return rows.map((row) => row.email_address)
-}
-
 /**
  * Records today's shortfalls and emails the organisation's owners and billing
  * members about any that are due: at most once a day for each tier, and only
@@ -182,17 +170,10 @@ async function sendWarning(
   org_uuid: string,
   shortfall: Shortfall
 ): Promise<boolean> {
-  let sent = 0
-  try {
-    const org = await dbClient.query("SELECT org_name FROM organisations WHERE org_uuid = $1", [org_uuid])
-    for (const to of await billingRecipients(dbClient, org_uuid)) {
-      const result = await sendUnderLicensedEmail(env, to, { ...shortfall, ...app, org_uuid, org_name: org.rows[0]?.org_name ?? "" })
-      if (result.success) sent++
-    }
-  } catch (error) {
-    console.error(`checkShortfalls: could not warn organisation ${org_uuid}:`, error)
-  }
-  if (sent === 0) return false
+  const sent = await emailBillingAdmins(dbClient, org_uuid, (to, org_name) =>
+    sendUnderLicensedEmail(env, to, { ...shortfall, ...app, org_uuid, org_name })
+  )
+  if (!sent) return false
   try {
     const { tier, in_use, accepted } = shortfall
     await emit(dbClient, null, {

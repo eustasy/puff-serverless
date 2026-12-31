@@ -6,6 +6,7 @@ import {
   sendTwoFactorBypassEmail,
   sendOrganisationInvitationEmail,
   sendUnderLicensedEmail,
+  sendBudgetEmail,
 } from "../src/mailer.js"
 import { fakeEnv } from "./helpers/fake-env.js"
 
@@ -152,5 +153,24 @@ describe("sendUnderLicensedEmail", () => {
   it("returns 500 when APP_URL is unset", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     expect((await sendUnderLicensedEmail(fakeEnv(), "own@x.example", details)).status).toBe(500)
+  })
+})
+
+describe("sendBudgetEmail", () => {
+  it("links to the organisation's page for the app, and needs email to be configured", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const details = {
+      org_name: "Acme",
+      app_name: "Demo",
+      org_uuid: "o 1",
+      app_uuid: "a1",
+      amount_cents: 1,
+      projected_cents: 1,
+      currency: "usd",
+    }
+    const fetchMock = stubFetch(new Response("{}", { status: 200 }))
+    expect((await sendBudgetEmail(configured, "own@x.example", { ...details, kind: "limit" })).status).toBe(200)
+    expect(sentBody(fetchMock).text).toContain("/organisations/o%201/apps/a1")
+    expect((await sendBudgetEmail(fakeEnv(), "own@x.example", { ...details, kind: "limit" })).status).toBe(500)
   })
 })

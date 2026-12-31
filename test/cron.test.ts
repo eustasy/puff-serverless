@@ -27,6 +27,7 @@ const deps = vi.hoisted(() => ({
   reconcileBillingEmails: vi.fn(),
   checkAllShortfalls: vi.fn(),
   chargeCompletedMonths: vi.fn(),
+  sendAllBudgetWarnings: vi.fn(),
 }))
 
 vi.mock("../src/oauth-keys-rotation.js", () => ({ maybeRotateSigningKey: deps.maybeRotateSigningKey }))
@@ -38,6 +39,7 @@ vi.mock("../src/billing.js", () => ({ reconcileBillingEmails: deps.reconcileBill
 
 vi.mock("../src/shortfalls.js", () => ({ checkAllShortfalls: deps.checkAllShortfalls }))
 vi.mock("../src/metering.js", () => ({ chargeCompletedMonths: deps.chargeCompletedMonths }))
+vi.mock("../src/budgets.js", () => ({ sendAllBudgetWarnings: deps.sendAllBudgetWarnings }))
 
 const { runScheduledCleanup, scheduled } = await import("../src/cron.js")
 
@@ -74,6 +76,7 @@ beforeEach(() => {
   deps.reconcileBillingEmails.mockReset().mockResolvedValue({ success: true, reconciled: 0 })
   deps.checkAllShortfalls.mockReset().mockResolvedValue({ success: true, checked: 0 })
   deps.chargeCompletedMonths.mockReset().mockResolvedValue({ success: true, charged: 0 })
+  deps.sendAllBudgetWarnings.mockReset().mockResolvedValue({ success: true, checked: 0 })
   // cron work logs progress/errors; keep test output quiet.
   vi.spyOn(console, "log").mockImplementation(() => {})
   vi.spyOn(console, "error").mockImplementation(() => {})
@@ -158,6 +161,20 @@ describe("under-licensed checks (hourly path)", () => {
     deps.checkAllShortfalls.mockClear()
     await runScheduled(HYPERDRIVE, HOURLY_CRON)
     expect(deps.checkAllShortfalls).not.toHaveBeenCalled()
+  })
+})
+
+describe("budget checks (hourly path)", () => {
+  it("logs the count, or the failure, and is skipped when billing is not configured", async () => {
+    deps.sendAllBudgetWarnings.mockResolvedValueOnce({ success: true, checked: 4 })
+    await runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining("checked 4 budgets"))
+    deps.sendAllBudgetWarnings.mockResolvedValueOnce({ error: true, message: "nope", status: 500 })
+    await runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Budget checks failed"), "nope")
+    deps.sendAllBudgetWarnings.mockClear()
+    await runScheduled(HYPERDRIVE, HOURLY_CRON)
+    expect(deps.sendAllBudgetWarnings).not.toHaveBeenCalled()
   })
 })
 

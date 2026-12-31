@@ -408,6 +408,13 @@ declare global {
     created_day: string
   }
 
+  interface AppBudgetRow {
+    /** The first month it applies to, as `YYYY-MM-01`. */
+    budget_month: string
+    warn_cents: number | null
+    limit_cents: number | null
+  }
+
   interface UsageEventRow {
     event_uuid: string
     app_uuid: string

@@ -38,6 +38,7 @@ const endedSubscription = (status: string) => ({
   app_name: "Demo",
   provider_subscription_id: "sub_other",
   status,
+  start_day: "2025-04-01",
   from_day: "2025-04-01",
   to_day: status === "canceled" ? "2025-04-11" : null,
 })
@@ -53,7 +54,8 @@ describe("subscription events against the stored subscription", () => {
       .on(/FROM subscriptions s JOIN apps/, { rows: stored ? [endedSubscription(stored.status)] : [] })
       .on(/FROM app_meters/, { rows: [meter] })
       .on(/FROM usage_charges/, { rows: [] })
-      .on(/FROM usage_rollups/, { rows: [{ day: "2025-04-01", quantity: "9", max: "9" }] })
+      .on(/FROM app_budgets/, { rows: [] })
+      .on(/FROM usage_rollups/, { rows: [{ day: "2025-04-01", quantity: "9", max: "9", last: "9" }] })
       .on(/INSERT INTO usage_charges/, { rowCount: 1 })
       .on(/SELECT currency FROM billing_pricing/, { rows: [{ currency: "usd" }] })
       .on(/INSERT INTO subscriptions/, { rowCount: 1 })

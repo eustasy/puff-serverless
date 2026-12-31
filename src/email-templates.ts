@@ -147,3 +147,40 @@ export function underLicensedEmail(link: string, details: UnderLicensedDetails):
     ),
   }
 }
+
+export interface BudgetEmailDetails {
+  org_name: string
+  app_name: string
+  kind: "warning" | "limit"
+  amount_cents: number
+  /** What the month is due to cost, before any limit. */
+  projected_cents: number
+  currency: string
+}
+
+/** Says that metered use has reached the warning amount or the limit of a budget. `link` is the organisation's page for the app. */
+export function budgetEmail(link: string, details: BudgetEmailDetails): EmailContent {
+  const { org_name, app_name, kind, currency } = details
+  const amount = formatMoney(details.amount_cents, currency)
+  const atLimit = kind === "limit"
+  const heading = atLimit
+    ? `${org_name} has reached its limit for ${app_name}`
+    : `${org_name} has reached its budget warning for ${app_name}`
+  const use = atLimit
+    ? `Metered use of ${app_name} has reached the ${amount} limit set for this month.`
+    : `Metered use of ${app_name} is due to cost ${formatMoney(details.projected_cents, currency)} this month, before any tax. You asked to be told at ${amount}.`
+  const effect = atLimit
+    ? `${app_name} has been told to stop further metered use. You will not be charged more than the limit for it, and nobody loses access.`
+    : "Nothing has been stopped."
+  const action = "You can change the budget on the app's page."
+  return {
+    subject: heading,
+    text: `${use} ${effect}\n\n${action}\n\n${link}`,
+    html: layout(
+      heading,
+      `<p>${escapeHtml(use)} ${escapeHtml(effect)}</p>
+    <p>${escapeHtml(action)}</p>
+    <p><a href="${escapeHtml(link)}">Review the budget for ${escapeHtml(app_name)}</a></p>`
+    ),
+  }
+}

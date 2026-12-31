@@ -4,8 +4,17 @@ import { FakeDb, pgError } from "./helpers/fake-db.js"
 
 const mocks = vi.hoisted(() => ({ emit: vi.fn() }))
 vi.mock("../src/hooks/dispatch.js", () => ({ emit: mocks.emit }))
-const { chargeCompletedMonths, describeMeter, estimateCharges, listMeters, meterCost, monthlyQuantity, quantityOver, removeMeter, setMeter } =
-  await import("../src/metering.js")
+const {
+  chargeCompletedMonths,
+  describeMeter,
+  estimateCharges,
+  listMeters,
+  meterCost,
+  monthlyQuantity,
+  quantityOver,
+  removeMeter,
+  setMeter,
+} = await import("../src/metering.js")
 
 const storage: AppMeterRow = {
   app_uuid: "a1",
@@ -19,7 +28,15 @@ const storage: AppMeterRow = {
   trial_allowance: "2",
   created_day: "2026-01-01",
 }
-const calls: AppMeterRow = { ...storage, metric: "api_calls", label: "API calls", unit: "call", meter_type: "total", block_size: null, block_cents: null }
+const calls: AppMeterRow = {
+  ...storage,
+  metric: "api_calls",
+  label: "API calls",
+  unit: "call",
+  meter_type: "total",
+  block_size: null,
+  block_cents: null,
+}
 const issued = (db: FakeDb, sql: RegExp) => db.calls.filter((call) => sql.test(call.text))
 const broken = () => new FakeDb().on(/./, pgError("08006"))
 const always = { from: "2026-01-01", to: null }
@@ -50,7 +67,12 @@ describe("meterCost", () => {
 })
 
 describe("quantityOver", () => {
-  const day = (n: number, quantity: string, max = quantity) => ({ day: `2027-04-${String(n).padStart(2, "0")}`, quantity, max })
+  const day = (n: number, quantity: string, max = quantity, last = max) => ({
+    day: `2027-04-${String(n).padStart(2, "0")}`,
+    quantity,
+    max,
+    last,
+  })
   const april = (type: "total" | "level", days: ReturnType<typeof day>[], window: { from: string; to: string | null } = always) =>
     quantityOver(type, "2027-04-01", days, window)
   const everyDay = (quantity: string) => Array.from({ length: 30 }, (_, i) => day(i + 1, quantity))
@@ -65,7 +87,7 @@ describe("quantityOver", () => {
   })
 
   it("keeps a level from the month before until it changes", () => {
-    const earlier = { day: "2027-02-10", quantity: "80", max: "80" }
+    const earlier = { day: "2027-02-10", quantity: "80", max: "80", last: "80" }
     expect(april("level", [earlier])).toBe("80")
     expect(april("level", [earlier, day(16, "20")])).toBe("50")
     expect(april("total", [earlier])).toBe("0")
@@ -73,6 +95,12 @@ describe("quantityOver", () => {
 
   it("counts the highest level reported in a day", () => {
     expect(april("level", [day(1, "90", "60")])).toBe("60")
+  })
+
+  it("carries on from the last level of a day, not the highest", () => {
+    // 60 GB for one day, all deleted that evening.
+    expect(april("level", [day(1, "60", "60", "0")])).toBe("2")
+    expect(april("level", [{ day: "2027-03-31", quantity: "60", max: "60", last: "0" }])).toBe("0")
   })
 
   it("counts only days inside the window, whose last day is left out", () => {
@@ -84,7 +112,9 @@ describe("quantityOver", () => {
 
 describe("monthlyQuantity", () => {
   it("reads the month and the last report before it", async () => {
-    const db = new FakeDb().on(/FROM usage_rollups/, { rows: [{ day: "2027-01-20", quantity: "5.000000000000", max: "5.000000000000" }] })
+    const db = new FakeDb().on(/FROM usage_rollups/, {
+      rows: [{ day: "2027-01-20", quantity: "5.000000000000", max: "5.000000000000", last: "5" }],
+    })
     expect(await monthlyQuantity(db.client, storage, "o1", "2027-02-01", always)).toEqual({ success: true, quantity: "5", status: 200 })
     expect(db.calls[0]!.values).toEqual(["a1", "o1", "storage_gb", "2027-02-01", "2027-03-01"])
     expect((await monthlyQuantity(broken().client, storage, "o1", "2027-02-01", always)).status).toBe(500)
@@ -167,6 +197,7 @@ const sub = {
   app_name: "Demo",
   provider_subscription_id: "sub_1",
   status: "active",
+  start_day: "2026-06-01",
   from_day: "2026-06-01",
   to_day: null as string | null,
 }
@@ -183,16 +214,27 @@ const pending = {
   invoice_now: false,
 }
 
-function chargeDb(opts: { subs?: object[]; charged?: object[]; pending?: object[]; level?: string } = {}): FakeDb {
+function chargeDb(
+  opts: { subs?: object[]; charged?: object[]; pending?: object[]; level?: string; limit?: number; meters?: object[] } = {}
+): FakeDb {
   return new FakeDb()
     .on(/INSERT INTO usage_charges/, { rowCount: 1 })
     .on(/UPDATE usage_charges/, { rowCount: 1 })
     .on(/FROM usage_charges c/, { rows: opts.pending ?? [] })
     .on(/FROM usage_charges/, { rows: opts.charged ?? [] })
     .on(/FROM subscriptions s/, { rows: opts.subs ?? [sub] })
-    .on(/FROM app_meters/, { rows: [storage] })
+    .on(/FROM app_meters/, { rows: opts.meters ?? [storage] })
+    .on(/FROM app_budgets/, (values) => ({
+      // The limit was raised in February.
+      rows:
+        opts.limit === undefined
+          ? []
+          : [{ budget_month: values[2], warn_cents: null, limit_cents: String(values[2]) < "2027-02-01" ? opts.limit : 999999 }],
+    }))
     .on(/FROM billing_pricing/, { rows: [{ currency: "usd" }] })
-    .on(/FROM usage_rollups/, { rows: [{ day: "2026-12-01", quantity: opts.level ?? "300", max: opts.level ?? "300" }] })
+    .on(/FROM usage_rollups/, {
+      rows: [{ day: "2026-12-01", quantity: opts.level ?? "300", max: opts.level ?? "300", last: opts.level ?? "300" }],
+    })
 }
 const fakeProvider = () => {
   const provider = {
@@ -217,7 +259,12 @@ describe("chargeCompletedMonths: working out charges", () => {
   })
 
   it("charges each month once", async () => {
-    expect(await stored(chargeDb({ charged: [{ metric: "storage_gb", charge_month: "2027-01-01" }] }), "2027-02-02")).toEqual([])
+    expect(
+      await stored(
+        chargeDb({ charged: [{ metric: "storage_gb", charge_month: "2027-01-01", provider_subscription_id: "sub_1" }] }),
+        "2027-02-02"
+      )
+    ).toEqual([])
   })
 
   it("does not count a free trial, or time before the subscription", async () => {
@@ -235,6 +282,23 @@ describe("chargeCompletedMonths: working out charges", () => {
       ["storage_gb", "2027-01-01", "sub_1", "28", 560],
       ["storage_gb", "2027-02-01", "sub_1", "14", 280],
     ])
+  })
+
+  it("never charges more than the limit the month had, even if it was raised since", async () => {
+    expect(await stored(chargeDb({ limit: 5000 }), "2027-02-02")).toEqual([["storage_gb", "2027-01-01", "sub_1", "300", 5000]])
+    const db = chargeDb({ limit: 5000 })
+    await chargeCompletedMonths(db.client, fakeProvider().asProvider, onThe("2027-02-02"))
+    expect(issued(db, /INSERT INTO usage_charges/)[0]!.values.at(-1)).toContain("held to your limit")
+  })
+
+  it("shares the limit between metrics in name order, and with an earlier subscription that month", async () => {
+    const meters = [calls, storage]
+    const amounts = async (opts: object) => (await stored(chargeDb({ meters, ...opts }), "2027-02-02")).map((row) => row[4])
+    // Neither is reported in January: storage carries on from December at 6000, and calls come to nothing.
+    expect(await amounts({ limit: 5000 })).toEqual([0, 5000])
+    const earlier = { metric: "storage_gb", charge_month: "2027-01-01", provider_subscription_id: "sub_0", amount_cents: "3000" }
+    expect(await amounts({ limit: 5000, charged: [earlier] })).toEqual([0, 2000])
+    expect(await amounts({ limit: 5000, charged: [{ ...earlier, amount_cents: "9000" }] })).toEqual([0, 0])
   })
 
   it("carries on when one subscription fails", async () => {
@@ -275,7 +339,11 @@ describe("chargeCompletedMonths: sending charges", () => {
     expect(updates).toHaveLength(1)
     expect(updates[0]!.text).toMatch(/invoiced_at = /)
     expect(updates[0]!.values.at(-1)).toBe("ii_1")
-    expect(mocks.emit.mock.calls[0]![2]).toMatchObject({ event_type: "billing.usage.charged", target_org_uuid: "o1", target_app_uuid: "a1" })
+    expect(mocks.emit.mock.calls[0]![2]).toMatchObject({
+      event_type: "billing.usage.charged",
+      target_org_uuid: "o1",
+      target_app_uuid: "a1",
+    })
   })
 
   it("invoices a yearly plan or an ended subscription now, with every charge on one invoice", async () => {
@@ -320,6 +388,9 @@ describe("estimateCharges", () => {
     // 310 GB for the first 10 of 31 days.
     const result = await estimateCharges(chargeDb({ level: "310" }).client, "a1", "o1", onThe("2027-01-10"))
     expect(result).toMatchObject({ success: true, currency: "usd", charges: [{ metric: "storage_gb", quantity: "100", cents: 2000 }] })
+    expect(await estimateCharges(chargeDb({ level: "310", limit: 500 }).client, "a1", "o1", onThe("2027-01-10"))).toMatchObject({
+      charges: [{ cents: 500 }],
+    })
   })
 
   it("is empty without a live subscription, and 500 for a DB error", async () => {

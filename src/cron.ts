@@ -21,8 +21,8 @@
 //     Currently: OAuth signing-key rotation.
 //
 //   "0 * * * *"  Hourly tick. Reconciles billing emails, then warns
-//                organisations that are under-licensed and charges for
-//                metered use.
+//                organisations that are under-licensed or have reached a
+//                budget, and charges for metered use.
 //   "0 0 * * *"  Daily tick. Calls `maybeRotateSigningKey`, which rotates
 //                only once the active key is older than
 //                `OAUTH_KEY_ROTATION_INTERVAL_DAYS` (default 7) — so the
@@ -30,6 +30,7 @@
 
 import { Client } from "pg"
 import { maybeRotateSigningKey } from "./oauth-keys-rotation.js"
+import { sendAllBudgetWarnings } from "./budgets.js"
 import { chargeCompletedMonths } from "./metering.js"
 import { recomputeUsageRollups } from "./usage.js"
 import { createStripeProvider } from "./billing-stripe.js"
@@ -67,6 +68,7 @@ async function runScheduledWork(env: Env, cron: string): Promise<void> {
   if (cron === HOURLY_CRON) {
     await runBillingEmailReconcile(env)
     await runShortfallChecks(env)
+    await runBudgetChecks(env)
     await runUsageCharges(env)
     return
   }
@@ -122,6 +124,16 @@ async function runShortfallChecks(env: Env): Promise<void> {
     const result = await checkAllShortfalls(client, env)
     if (result.success) console.log(`Under-licensed checks: checked ${result.checked} subscriptions.`)
     else console.error("Under-licensed checks failed:", result.message)
+  })
+}
+
+/** Hourly: emails organisations whose metered use has reached a budget. Never throws. */
+async function runBudgetChecks(env: Env): Promise<void> {
+  if (!env.STRIPE_SECRET_KEY) return
+  await withOwnConnection(env, "Budget checks", async (client) => {
+    const result = await sendAllBudgetWarnings(client, env)
+    if (result.success) console.log(`Budget checks: checked ${result.checked} budgets.`)
+    else console.error("Budget checks failed:", result.message)
   })
 }
 
