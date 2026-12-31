@@ -4,6 +4,7 @@ import {
   REFRESH_TOKEN_TTL_SECONDS,
   consumeAuthorizationCode,
   consumeRefreshToken,
+  findRefreshToken,
   createAuthorizationCode,
   createRefreshToken,
   revokeRefreshTokenChain,
@@ -161,6 +162,20 @@ describe("createRefreshToken", () => {
       parent_grant_value: null,
     })
     expect(result).toMatchObject({ error: true, status: 500 })
+  })
+})
+
+describe("findRefreshToken", () => {
+  it("reads a current token without using it up", async () => {
+    const db = new FakeDb().on(/SELECT org_uuid, user_uuid FROM oauth_grants/, { rows: [{ org_uuid: "o-1", user_uuid: "u-1" }] })
+    const result = await findRefreshToken(db.client, "rt-1", "a-1")
+    expect(result).toEqual({ success: true, grant: { org_uuid: "o-1", user_uuid: "u-1" }, status: 200 })
+    expect(db.calls[0]!.text).toMatch(/is_used = FALSE AND expires_at > now\(\)/)
+  })
+
+  it("returns null for any other token, and 500 for a DB error", async () => {
+    expect(await findRefreshToken(new FakeDb().on(/SELECT/, { rows: [] }).client, "rt-1", "a-1")).toMatchObject({ grant: null })
+    expect((await findRefreshToken(new FakeDb().on(/SELECT/, pgError("08006")).client, "rt-1", "a-1")).status).toBe(500)
   })
 })
 

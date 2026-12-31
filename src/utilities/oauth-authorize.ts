@@ -5,7 +5,7 @@ import { readAppByClientId } from "../apps.js"
 import { createAuthorizationCode } from "../oauth-grants.js"
 import { oauthRedirectErrorUrl, parseScope, validateScopes } from "../oauth.js"
 import { verifyTokenAndGetUser } from "../sessions.js"
-import { findEligibleOrgs, isLicensed, isUserInOrg } from "../entitlements.js"
+import { checkAppAccess, listAccessibleOrgs } from "../app-access.js"
 
 const SCOPE_DESCRIPTIONS: Record<string, string> = {
   openid: "Sign you in",
@@ -252,79 +252,37 @@ export type OrgResolution =
   | { kind: "error"; response: Response }
 
 /**
- * Resolves the org context for this OAuth request.
+ * Resolves which organisation this request is for.
  *
- *   - `none`-mode app  → no org context required; org_uuid stays null.
- *   - explicit org_uuid in the request → verified to exist, the user must
- *     belong to it, and (for licensed modes) `isLicensed` must pass.
- *   - no explicit org → look at the user's eligible orgs:
- *       0  → access_denied (no entitlements anywhere).
- *       1  → bind that single org automatically.
- *       2+ → show the consent page with an org picker; the POST will carry
- *            an org_uuid form field.
+ *   - A free app needs none.
+ *   - A named organisation must give this person access.
+ *   - Otherwise, of the organisations that do: none is refused, one is bound
+ *     automatically, and several are offered on the consent page, whose form
+ *     then names one.
  *
- * For `floating`-mode apps, allocation happens at /token time — the
- * isLicensed gate here only requires that a pool is configured (so the
- * caller might still be turned away then if the pool is full).
+ * A floating tier's pool is checked later, at `/oauth/token`: taking a place
+ * here would hold it for as long as the consent page is open.
  */
 export async function resolveOrgContext(dbClient: DbClient, app: AppRow, user_uuid: string, params: ParsedRequest): Promise<OrgResolution> {
-  if (app.app_licensing_mode === "none") {
-    return { kind: "no_org_needed", org_uuid: null }
-  }
+  if (app.app_free) return { kind: "no_org_needed", org_uuid: null }
+  const fail = (code: "access_denied" | "server_error", description: string): OrgResolution => ({
+    kind: "error",
+    response: redirectToClient(oauthRedirectErrorUrl(params.redirect_uri, code, params.state, description)),
+  })
 
   if (params.org_uuid) {
-    const member = await isUserInOrg(dbClient, params.org_uuid, user_uuid)
-    if (!member.success || !member.member) {
-      return {
-        kind: "error",
-        response: redirectToClient(
-          oauthRedirectErrorUrl(params.redirect_uri, "access_denied", params.state, "You are not a member of the requested organisation.")
-        ),
-      }
-    }
-    // For floating apps, accept the binding without confirming a free seat —
-    // the pool check runs at /token time; allocating here would hold a seat
-    // for the entire consent screen.
-    if (app.app_licensing_mode !== "floating") {
-      const lic = await isLicensed(dbClient, app, user_uuid, params.org_uuid)
-      if (!lic.success || !lic.licensed) {
-        return {
-          kind: "error",
-          response: redirectToClient(
-            oauthRedirectErrorUrl(
-              params.redirect_uri,
-              "access_denied",
-              params.state,
-              "No entitlement for this application in that organisation."
-            )
-          ),
-        }
-      }
-    }
-    return { kind: "bound", org_uuid: params.org_uuid }
+    const access = await checkAppAccess(dbClient, app, params.org_uuid, user_uuid)
+    if (!access.success) return fail("server_error", "Could not check access.")
+    return access.allowed
+      ? { kind: "bound", org_uuid: params.org_uuid }
+      : fail("access_denied", "You do not have access to this application through that organisation.")
   }
 
-  const eligible = await findEligibleOrgs(dbClient, app.app_uuid, user_uuid)
-  if (!eligible.success) {
-    return {
-      kind: "error",
-      response: redirectToClient(
-        oauthRedirectErrorUrl(params.redirect_uri, "server_error", params.state, "Could not resolve organisations.")
-      ),
-    }
-  }
-  if (eligible.orgs.length === 0) {
-    return {
-      kind: "error",
-      response: redirectToClient(
-        oauthRedirectErrorUrl(params.redirect_uri, "access_denied", params.state, "You have no entitlement for this application.")
-      ),
-    }
-  }
-  if (eligible.orgs.length === 1) {
-    return { kind: "bound", org_uuid: eligible.orgs[0]!.org_uuid }
-  }
-  return { kind: "pick", orgs: eligible.orgs }
+  const accessible = await listAccessibleOrgs(dbClient, app.app_uuid, user_uuid)
+  if (!accessible.success) return fail("server_error", "Could not resolve organisations.")
+  const [first, ...others] = accessible.orgs
+  if (!first) return fail("access_denied", "None of your organisations give you access to this application.")
+  return others.length ? { kind: "pick", orgs: accessible.orgs } : { kind: "bound", org_uuid: first.org_uuid }
 }
 
 /** Creates an authorization code and redirects the client to redirect_uri with code + state; redirects to server_error on failure. */

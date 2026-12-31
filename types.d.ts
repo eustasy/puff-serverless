@@ -223,7 +223,8 @@ declare global {
     client_id: string
     redirect_uris: string[]
     app_active: boolean
-    app_licensing_mode: "none" | "seat" | "usage" | "floating"
+    /** Open to anyone, with no organisation or subscription needed. */
+    app_free: boolean
     // Default trial length (days) applied when an org first subscribes to a
     // billed app. NULL = no trial. Read by the subscribe flow.
     app_default_trial_days: number | null

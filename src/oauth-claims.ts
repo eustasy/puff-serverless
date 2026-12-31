@@ -7,7 +7,7 @@
 
 import { listEntitlementsForToken, type EntitlementClaim } from "./entitlements.js"
 import { listOrganisationsForUser } from "./organisations.js"
-import type { AppLicensingMode } from "./apps.js"
+import { checkAppAccess } from "./app-access.js"
 
 export interface MembershipClaim {
   org_uuid: string
@@ -102,19 +102,22 @@ export async function buildRolesClaim(dbClient: DbClient, user_uuid: string): Pr
 
 /**
  * Returns the entitlements claim for the org context the OAuth grant was
- * bound to. Null `org_uuid` (which happens for `app_licensing_mode === 'none'`
- * apps) yields a null claim — the caller should omit the key from the token.
+ * bound to. A free app has no organisation, and someone whose access has ended
+ * has no entitlements: both yield null, and the caller should omit the claim.
  */
 export async function buildEntitlementsClaim(
   dbClient: DbClient,
-  app: { app_uuid: string; app_licensing_mode: AppLicensingMode },
+  app: { app_uuid: string; app_free: boolean },
   user_uuid: string,
   org_uuid: string | null
 ): Promise<Envelope<{ entitlements: EntitlementClaim | null }>> {
   if (!org_uuid) {
     return { success: true, entitlements: null, status: 200 }
   }
-  const result = await listEntitlementsForToken(dbClient, app, user_uuid, org_uuid)
+  const access = await checkAppAccess(dbClient, app, org_uuid, user_uuid)
+  if (!access.success) return access
+  if (!access.allowed) return { success: true, entitlements: null, status: 200 }
+  const result = await listEntitlementsForToken(dbClient, app.app_uuid, user_uuid, org_uuid, access)
   if (!result.success) return result
   return { success: true, entitlements: result.claim, status: 200 }
 }

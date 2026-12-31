@@ -1,5 +1,14 @@
 import { describe, it, expect } from "vitest"
-import { countPeopleByTier, type Grantee, listAssignments, removeAssignment, resolveTier, setAssignment } from "../src/app-access.js"
+import {
+  checkAppAccess,
+  countPeopleByTier,
+  type Grantee,
+  listAccessibleOrgs,
+  listAssignments,
+  removeAssignment,
+  resolveTier,
+  setAssignment,
+} from "../src/app-access.js"
 import { FakeDb, pgError } from "./helpers/fake-db.js"
 
 const issued = (db: FakeDb, sql: RegExp) => db.calls.filter((call) => sql.test(call.text))
@@ -7,8 +16,8 @@ const broken = () => new FakeDb().on(/./, pgError("08006"))
 
 describe("resolveTier", () => {
   it("returns the tier of the entry that wins, for this organisation, app and person", async () => {
-    const db = new FakeDb().on(/FROM app_assignments/, { rows: [{ tier: "pro" }] })
-    expect(await resolveTier(db.client, "o1", "a1", "u1")).toEqual({ success: true, tier: "pro", status: 200 })
+    const db = new FakeDb().on(/FROM app_assignments/, { rows: [{ tier: "pro", kind: "seat" }] })
+    expect(await resolveTier(db.client, "o1", "a1", "u1")).toEqual({ success: true, tier: "pro", kind: "seat", status: 200 })
     expect(db.calls[0]!.values).toEqual(["o1", "a1", "u1"])
     expect(db.calls[0]!.text).toMatch(/rank ASC, price_cents DESC NULLS LAST, tier ASC/)
     expect(db.calls[0]!.text).toMatch(/'everyone' AND om\.role <> 'guest'/)
@@ -17,6 +26,68 @@ describe("resolveTier", () => {
   it("returns null for someone who is not covered, and 500 for a DB error", async () => {
     expect(await resolveTier(new FakeDb().on(/./, { rows: [] }).client, "o1", "a1", "u1")).toMatchObject({ success: true, tier: null })
     expect((await resolveTier(broken().client, "o1", "a1", "u1")).status).toBe(500)
+  })
+})
+
+describe("checkAppAccess", () => {
+  const paid = { app_uuid: "a1", app_free: false }
+  const dbWith = (live: boolean, tier: string | null) =>
+    new FakeDb()
+      .on(/FROM app_assignments/, { rows: tier ? [{ tier, kind: "seat" }] : [] })
+      .on(/FROM organisations o/, { rowCount: live ? 1 : 0 })
+  const refused = { success: true, allowed: false, tier: null, kind: null, status: 200 }
+
+  it("allows anyone to use a free app, without a query", async () => {
+    const db = new FakeDb()
+    expect(await checkAppAccess(db.client, { app_uuid: "a1", app_free: true }, null, "u1")).toMatchObject({ allowed: true, tier: null })
+    expect(db.calls).toEqual([])
+  })
+
+  it("allows someone on the access list of a subscribed organisation", async () => {
+    const db = dbWith(true, "pro")
+    expect(await checkAppAccess(db.client, paid, "o1", "u1")).toEqual({
+      success: true,
+      allowed: true,
+      tier: "pro",
+      kind: "seat",
+      status: 200,
+    })
+    expect(db.calls[0]!.text).toMatch(/org_active = TRUE/)
+    expect(db.calls[0]!.values).toEqual(["o1", "a1", ["active", "trialing"]])
+  })
+
+  it("refuses without an organisation, a live subscription in an active organisation, or a place on the list", async () => {
+    expect(await checkAppAccess(new FakeDb().client, paid, null, "u1")).toEqual(refused)
+    expect(await checkAppAccess(dbWith(false, "pro").client, paid, "o1", "u1")).toEqual(refused)
+    expect(await checkAppAccess(dbWith(true, null).client, paid, "o1", "u1")).toEqual(refused)
+  })
+
+  it("maps a DB error in either query to 500", async () => {
+    expect((await checkAppAccess(broken().client, paid, "o1", "u1")).status).toBe(500)
+    const db = new FakeDb().on(/FROM app_assignments/, pgError("08006")).on(/FROM organisations o/, { rowCount: 1 })
+    expect((await checkAppAccess(db.client, paid, "o1", "u1")).status).toBe(500)
+  })
+})
+
+describe("listAccessibleOrgs", () => {
+  const orgs = [
+    { org_uuid: "o1", org_name: "Acme" },
+    { org_uuid: "o2", org_name: "Beta" },
+    { org_uuid: "o3", org_name: "Gamma" },
+  ]
+
+  it("lists only the subscribed organisations whose access list covers the person", async () => {
+    const db = new FakeDb()
+      .on(/FROM app_assignments/, (values) => ({ rows: values[0] === "o2" ? [] : [{ tier: "pro", kind: "seat" }] }))
+      .on(/FROM organisations o/, { rows: orgs })
+    expect(await listAccessibleOrgs(db.client, "a1", "u1")).toEqual({ success: true, orgs: [orgs[0], orgs[2]], status: 200 })
+    expect(issued(db, /FROM organisations o/)[0]!.values).toEqual(["u1", "a1", ["active", "trialing"]])
+  })
+
+  it("maps a DB error in either query to 500", async () => {
+    expect((await listAccessibleOrgs(broken().client, "a1", "u1")).status).toBe(500)
+    const db = new FakeDb().on(/FROM app_assignments/, pgError("08006")).on(/FROM organisations o/, { rows: orgs })
+    expect((await listAccessibleOrgs(db.client, "a1", "u1")).status).toBe(500)
   })
 })
 

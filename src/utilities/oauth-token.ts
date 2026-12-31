@@ -33,7 +33,7 @@ export interface IdTokenContext {
   issuer: string
   scopes: string[]
   nonce: string | null
-  app: { app_uuid: string; app_licensing_mode: AppRow["app_licensing_mode"] }
+  app: { app_uuid: string; app_free: boolean }
   org_uuid: string | null
 }
 

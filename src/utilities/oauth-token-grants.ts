@@ -4,40 +4,52 @@
 // flow the `/oauth/token` controller dispatches into.
 
 import { oauthErrorResponse, verifyPkce } from "../oauth.js"
-import { consumeAuthorizationCode, consumeRefreshToken, createRefreshToken, revokeRefreshTokenChain } from "../oauth-grants.js"
-import { resolveTier } from "../app-access.js"
+import {
+  consumeAuthorizationCode,
+  consumeRefreshToken,
+  createRefreshToken,
+  findRefreshToken,
+  revokeRefreshTokenChain,
+} from "../oauth-grants.js"
+import { checkAppAccess } from "../app-access.js"
 import { checkoutFloatingSeat, releaseFloatingSeat } from "../app-floating-sessions.js"
+import { recordSeatUse } from "../seats.js"
 import { ACCESS_TOKEN_TTL_SECONDS, buildAccessToken, buildIdToken, tokenResponse, type TokenResponse } from "./oauth-token.js"
 
+/** Told when a person starts counting towards a tier this month, so the organisation can be warned if it is now over. */
+export type OnSeatUsed = (org_uuid: string, tier: string) => void
+
 /**
- * Floating-licence apps allocate a concurrency seat at token-issue time. Returns
- * an OAuth error Response to send back when the org context is missing or the
- * pool is exhausted, or null when a seat was claimed (or the app isn't
- * floating). `releaseOnFailure` frees a seat the caller may already hold before
- * denying — used on refresh so an exhausted pool isn't left pinned.
+ * Checks that a person can still use the app, and takes the place or counts the
+ * seat that their tier needs. Returns null to go ahead, or the OAuth error to
+ * send back; `revoked` marks the case where access has ended rather than failed
+ * for now.
  */
-async function ensureFloatingSeat(
+async function admit(
   dbClient: DbClient,
   app: AppRow,
-  org_uuid: string | null,
-  user_uuid: string,
-  releaseOnFailure: boolean
-): Promise<Response | null> {
-  if (app.app_licensing_mode !== "floating") {
-    return null
+  grant: { org_uuid: string | null; user_uuid: string },
+  onSeatUsed: OnSeatUsed
+): Promise<{ response: Response; revoked: boolean } | null> {
+  const access = await checkAppAccess(dbClient, app, grant.org_uuid, grant.user_uuid)
+  if (!access.success) return { response: oauthErrorResponse("server_error", "Could not check access", 500), revoked: false }
+  if (!access.allowed) return { response: oauthErrorResponse("invalid_grant", "Access to this app has ended."), revoked: true }
+  const { org_uuid, user_uuid } = grant
+  if (!org_uuid || !access.tier) return null
+
+  if (access.kind === "floating") {
+    const place = await checkoutFloatingSeat(dbClient, app.app_uuid, org_uuid, user_uuid, access.tier, ACCESS_TOKEN_TTL_SECONDS)
+    if (place.success) return null
+    const response = place.error
+      ? oauthErrorResponse("server_error", "Could not take a floating licence", 500)
+      : oauthErrorResponse("access_denied", place.message)
+    return { response, revoked: false }
   }
-  if (!org_uuid) {
-    return oauthErrorResponse("invalid_grant", "Floating-licence app requires an organisation context.")
-  }
-  const access = await resolveTier(dbClient, org_uuid, app.app_uuid, user_uuid)
-  if (!access.success) return oauthErrorResponse("server_error", "DB error", 500)
-  if (!access.tier) return oauthErrorResponse("access_denied", "You do not have access to this app.")
-  const seat = await checkoutFloatingSeat(dbClient, app.app_uuid, org_uuid, user_uuid, access.tier, ACCESS_TOKEN_TTL_SECONDS)
-  if (!seat.success) {
-    if (releaseOnFailure) {
-      await releaseFloatingSeat(dbClient, app.app_uuid, org_uuid, user_uuid)
-    }
-    return oauthErrorResponse("access_denied", seat.message ?? "No floating seat available.")
+  if (access.kind === "seat") {
+    // Never a reason to refuse: an uncounted seat costs less than locking someone out.
+    const seat = await recordSeatUse(dbClient, org_uuid, app.app_uuid, user_uuid, access.tier)
+    if (!seat.success) console.error("token: seat not counted:", seat.message)
+    else if (seat.changed) onSeatUsed(org_uuid, access.tier)
   }
   return null
 }
@@ -72,8 +84,8 @@ async function mintTokens(
 }
 
 /**
- * `authorization_code` grant: validates PKCE against the consumed code, claims a
- * floating seat if the app needs one, then mints tokens. A refresh token is
+ * `authorization_code` grant: validates PKCE against the consumed code, checks
+ * access, then mints tokens. A refresh token is
  * issued only when `offline_access` was granted, and a mint failure there is
  * tolerated (logged) rather than failing the exchange.
  */
@@ -82,7 +94,8 @@ export async function handleAuthorizationCodeGrant(
   dbClient: DbClient,
   app: AppRow,
   form: URLSearchParams,
-  issuer: string
+  issuer: string,
+  onSeatUsed: OnSeatUsed
 ): Promise<Response> {
   const code = form.get("code") || ""
   const redirect_uri = form.get("redirect_uri") || ""
@@ -111,10 +124,8 @@ export async function handleAuthorizationCodeGrant(
   const scopes = grant.scopes
   const grant_org_uuid = grant.org_uuid
 
-  const seatError = await ensureFloatingSeat(dbClient, app, grant_org_uuid, grant.user_uuid, false)
-  if (seatError) {
-    return seatError
-  }
+  const refused = await admit(dbClient, app, grant, onSeatUsed)
+  if (refused) return refused.response
 
   const { access_token, id_token } = await mintTokens(env, dbClient, {
     app,
@@ -155,8 +166,7 @@ export async function handleAuthorizationCodeGrant(
 /**
  * `refresh_token` grant: consumes (rotates) the presented token. A consume
  * failure is treated as suspected reuse and revokes the whole chain. The
- * floating seat is heartbeat-or-allocated, freeing any held seat on an exhausted
- * pool. Rotation always issues a new refresh token; a rotation failure is a hard
+ * access check runs first; if access has ended, the chain is revoked too. Rotation always issues a new refresh token; a rotation failure is a hard
  * 500.
  */
 export async function handleRefreshTokenGrant(
@@ -164,12 +174,29 @@ export async function handleRefreshTokenGrant(
   dbClient: DbClient,
   app: AppRow,
   form: URLSearchParams,
-  issuer: string
+  issuer: string,
+  onSeatUsed: OnSeatUsed
 ): Promise<Response> {
   const presented = form.get("refresh_token") || ""
   if (!presented) {
     return oauthErrorResponse("invalid_request", "refresh_token is required")
   }
+
+  // Before the token is used up, so that a full pool or a failed check leaves it
+  // valid for the app to try again. A free app has nothing to check.
+  if (!app.app_free) {
+    const current = await findRefreshToken(dbClient, presented, app.app_uuid)
+    if (!current.success) return oauthErrorResponse("server_error", "DB error", 500)
+    const refused = current.grant && (await admit(dbClient, app, current.grant, onSeatUsed))
+    if (refused) {
+      if (refused.revoked) {
+        await revokeRefreshTokenChain(dbClient, presented)
+        if (current.grant?.org_uuid) await releaseFloatingSeat(dbClient, app.app_uuid, current.grant.org_uuid, current.grant.user_uuid)
+      }
+      return refused.response
+    }
+  }
+
   const consumed = await consumeRefreshToken(dbClient, presented, app.app_uuid)
   if (consumed.error) {
     return oauthErrorResponse("server_error", "DB error", 500)
@@ -183,11 +210,6 @@ export async function handleRefreshTokenGrant(
   const grant = consumed.grant
   const scopes = grant.scopes
   const grant_org_uuid = grant.org_uuid
-
-  const seatError = await ensureFloatingSeat(dbClient, app, grant_org_uuid, grant.user_uuid, true)
-  if (seatError) {
-    return seatError
-  }
 
   const { access_token, id_token } = await mintTokens(env, dbClient, {
     app,

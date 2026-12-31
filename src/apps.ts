@@ -9,35 +9,11 @@ import { generateAppSecret, insertAppSecret, matchAppSecret } from "./app-secret
 import { dbError } from "./utilities/db-error.js"
 import { runInTransaction } from "./utilities/transaction.js"
 
-/**
- * The four licensing modes an app can declare. `none` skips all license
- * checks; `seat` requires each user/team/org to hold a `license:tier` KV
- * entitlement; `usage` lets any org member through (the app meters usage out
- * of band, the count of users with at least one entitlement row drives the
- * bill); `floating` allocates from a per-org pool of concurrent seats tracked
- * in `app_floating_sessions`.
- */
-export const LICENSING_MODES = ["none", "seat", "usage", "floating"] as const
-export type AppLicensingMode = (typeof LICENSING_MODES)[number]
-
-/**
- * Type guard for user-supplied licensing mode strings.
- */
-export function isAppLicensingMode(value: unknown): value is AppLicensingMode {
-  return typeof value === "string" && (LICENSING_MODES as readonly string[]).includes(value)
-}
-
-/**
- * Reserved KV keys the licensing layer reads. Apps may use any other key
- * freely; the namespace `license:*` and `perm:*` are conventions enforced by
- * the entitlement layer, not the database.
- */
-export const LICENSE_TIER_KEY = "license:tier"
-export const LICENSE_FLOATING_MAX_KEY = "license:floating:max"
+/** Key-value names for app permissions: what an app declares, and what an organisation grants. */
 export const LICENSE_PERMS_PREFIX = "license:perms:"
 export const PERM_PREFIX = "perm:"
 
-const APP_COLUMNS = "app_uuid, app_name, client_id, redirect_uris, app_active, app_licensing_mode, app_default_trial_days, app_created_at"
+const APP_COLUMNS = "app_uuid, app_name, client_id, redirect_uris, app_active, app_free, app_default_trial_days, app_created_at"
 
 /**
  * Shared body of {@link readApp} and {@link readAppByClientId}: reads one active
@@ -138,7 +114,7 @@ export async function listApps(dbClient: DbClient): Promise<Envelope<{ apps: App
 export interface AppDetails {
   app_name: string
   redirect_uris: string[]
-  app_licensing_mode: AppLicensingMode
+  app_free: boolean
   app_default_trial_days: number | null
 }
 
@@ -156,9 +132,9 @@ export async function createApp(
     const secret = await generateAppSecret()
     await runInTransaction(dbClient, async () => {
       await dbClient.query(
-        `INSERT INTO apps (app_uuid, app_name, client_id, redirect_uris, app_licensing_mode, app_default_trial_days)
+        `INSERT INTO apps (app_uuid, app_name, client_id, redirect_uris, app_free, app_default_trial_days)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [app_uuid, details.app_name, client_id, details.redirect_uris, details.app_licensing_mode, details.app_default_trial_days]
+        [app_uuid, details.app_name, client_id, details.redirect_uris, details.app_free, details.app_default_trial_days]
       )
       await insertAppSecret(dbClient, app_uuid, "Initial", secret)
     })
@@ -187,9 +163,9 @@ export async function updateApp(dbClient: DbClient, app_uuid: string, details: A
   return await updateAppRow(
     dbClient,
     "updateApp",
-    `UPDATE apps SET app_name = $2, redirect_uris = $3, app_licensing_mode = $4, app_default_trial_days = $5
+    `UPDATE apps SET app_name = $2, redirect_uris = $3, app_free = $4, app_default_trial_days = $5
      WHERE app_uuid = $1`,
-    [app_uuid, details.app_name, details.redirect_uris, details.app_licensing_mode, details.app_default_trial_days]
+    [app_uuid, details.app_name, details.redirect_uris, details.app_free, details.app_default_trial_days]
   )
 }
 

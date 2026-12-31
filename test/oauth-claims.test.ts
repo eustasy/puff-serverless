@@ -7,10 +7,12 @@ import { FakeDb, pgError } from "./helpers/fake-db.js"
 const mocks = vi.hoisted(() => ({
   listOrganisationsForUser: vi.fn(),
   listEntitlementsForToken: vi.fn(),
+  checkAppAccess: vi.fn(),
 }))
 vi.mock("../src/organisations.js", () => ({ listOrganisationsForUser: mocks.listOrganisationsForUser }))
 vi.mock("../src/entitlements.js", () => ({ listEntitlementsForToken: mocks.listEntitlementsForToken }))
 
+vi.mock("../src/app-access.js", () => ({ checkAppAccess: mocks.checkAppAccess }))
 const { buildMembershipsClaim, buildRolesClaim, buildEntitlementsClaim } = await import("../src/oauth-claims.js")
 
 const org = (over: Partial<{ org_uuid: string; org_name: string; org_active: boolean; roles: string[] }> = {}) => ({
@@ -96,12 +98,27 @@ describe("buildRolesClaim", () => {
 })
 
 describe("buildEntitlementsClaim", () => {
-  const app = { app_uuid: "a1", app_licensing_mode: "seat" as const }
+  beforeEach(() => {
+    mocks.checkAppAccess.mockResolvedValue({ success: true, allowed: true, tier: "pro", kind: "seat", status: 200 })
+  })
+
+  const app = { app_uuid: "a1", app_free: false }
 
   it("returns a null claim when there is no org context", async () => {
     const result = await buildEntitlementsClaim(new FakeDb().client, app, "u1", null)
     expect(result).toEqual({ success: true, entitlements: null, status: 200 })
     expect(mocks.listEntitlementsForToken).not.toHaveBeenCalled()
+  })
+
+  it("returns a null claim for someone who no longer has access", async () => {
+    mocks.checkAppAccess.mockResolvedValue({ success: true, allowed: false, tier: null, kind: null, status: 200 })
+    expect(await buildEntitlementsClaim(new FakeDb().client, app, "u1", "o1")).toMatchObject({ success: true, entitlements: null })
+    expect(mocks.listEntitlementsForToken).not.toHaveBeenCalled()
+  })
+
+  it("propagates a failed access check", async () => {
+    mocks.checkAppAccess.mockResolvedValue({ error: true, message: "db", status: 500 })
+    expect(await buildEntitlementsClaim(new FakeDb().client, app, "u1", "o1")).toMatchObject({ error: true, status: 500 })
   })
 
   it("returns the resolved entitlement claim for the bound org", async () => {

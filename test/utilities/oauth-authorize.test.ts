@@ -10,18 +10,13 @@ const mocks = vi.hoisted(() => ({
   readAppByClientId: vi.fn(),
   createAuthorizationCode: vi.fn(),
   verifyTokenAndGetUser: vi.fn(),
-  isUserInOrg: vi.fn(),
-  isLicensed: vi.fn(),
-  findEligibleOrgs: vi.fn(),
+  checkAppAccess: vi.fn(),
+  listAccessibleOrgs: vi.fn(),
 }))
 vi.mock("../../src/apps.js", () => ({ readAppByClientId: mocks.readAppByClientId }))
 vi.mock("../../src/oauth-grants.js", () => ({ createAuthorizationCode: mocks.createAuthorizationCode }))
 vi.mock("../../src/sessions.js", () => ({ verifyTokenAndGetUser: mocks.verifyTokenAndGetUser }))
-vi.mock("../../src/entitlements.js", () => ({
-  isUserInOrg: mocks.isUserInOrg,
-  isLicensed: mocks.isLicensed,
-  findEligibleOrgs: mocks.findEligibleOrgs,
-}))
+vi.mock("../../src/app-access.js", () => ({ checkAppAccess: mocks.checkAppAccess, listAccessibleOrgs: mocks.listAccessibleOrgs }))
 
 const A = await import("../../src/utilities/oauth-authorize.js")
 
@@ -32,7 +27,7 @@ const appRow = (over: Partial<AppRow> = {}): AppRow =>
     client_id: "c1",
     redirect_uris: ["https://app/cb"],
     app_active: true,
-    app_licensing_mode: "seat",
+    app_free: false,
     app_default_trial_days: null,
     app_created_at: new Date(0),
     ...over,
@@ -177,53 +172,34 @@ describe("authenticatedUserId", () => {
 describe("resolveOrgContext", () => {
   const run = (app: AppRow, p: ParsedRequest, user = "u1") => A.resolveOrgContext(new FakeDb().client, app, user, p)
 
-  it("needs no org for a none-mode app", async () => {
-    expect(await run(appRow({ app_licensing_mode: "none" }), params())).toEqual({ kind: "no_org_needed", org_uuid: null })
+  const oauthError = (result: Awaited<ReturnType<typeof run>>) =>
+    result.kind === "error" ? new URL(result.response.headers.get("Location")!).searchParams.get("error") : result.kind
+
+  it("needs no organisation for a free app", async () => {
+    expect(await run(appRow({ app_free: true }), params())).toEqual({ kind: "no_org_needed", org_uuid: null })
   })
 
-  it("denies an explicit org the user is not a member of", async () => {
-    mocks.isUserInOrg.mockResolvedValue({ success: true, member: false })
-    const result = await run(appRow(), params({ org_uuid: "o1" }))
-    expect(result.kind).toBe("error")
-  })
-
-  it("denies an explicit org with no entitlement for non-floating apps", async () => {
-    mocks.isUserInOrg.mockResolvedValue({ success: true, member: true })
-    mocks.isLicensed.mockResolvedValue({ success: true, licensed: false })
-    expect((await run(appRow({ app_licensing_mode: "seat" }), params({ org_uuid: "o1" }))).kind).toBe("error")
-  })
-
-  it("binds an explicit licensed org", async () => {
-    mocks.isUserInOrg.mockResolvedValue({ success: true, member: true })
-    mocks.isLicensed.mockResolvedValue({ success: true, licensed: true })
+  it("binds a named organisation only when the person has access through it", async () => {
+    mocks.checkAppAccess.mockResolvedValue({ success: true, allowed: true, tier: "pro", kind: "floating" })
     expect(await run(appRow(), params({ org_uuid: "o1" }))).toEqual({ kind: "bound", org_uuid: "o1" })
+    expect(mocks.checkAppAccess).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_uuid: "a1" }), "o1", "u1")
+    mocks.checkAppAccess.mockResolvedValue({ success: true, allowed: false, tier: null, kind: null })
+    expect(oauthError(await run(appRow(), params({ org_uuid: "o1" })))).toBe("access_denied")
+    mocks.checkAppAccess.mockResolvedValue({ error: true, message: "db" })
+    expect(oauthError(await run(appRow(), params({ org_uuid: "o1" })))).toBe("server_error")
   })
 
-  it("binds an explicit org for a floating app without a license check", async () => {
-    mocks.isUserInOrg.mockResolvedValue({ success: true, member: true })
-    expect(await run(appRow({ app_licensing_mode: "floating" }), params({ org_uuid: "o1" }))).toEqual({ kind: "bound", org_uuid: "o1" })
-    expect(mocks.isLicensed).not.toHaveBeenCalled()
-  })
-
-  it("maps the eligible-org count to error / bound / pick", async () => {
-    mocks.findEligibleOrgs.mockResolvedValueOnce({ success: false, message: "boom" })
-    expect((await run(appRow(), params())).kind).toBe("error")
-
-    mocks.findEligibleOrgs.mockResolvedValueOnce({ success: true, orgs: [] })
-    expect((await run(appRow(), params())).kind).toBe("error")
-
-    mocks.findEligibleOrgs.mockResolvedValueOnce({ success: true, orgs: [{ org_uuid: "o1", org_name: "One" }] })
-    expect(await run(appRow(), params())).toEqual({ kind: "bound", org_uuid: "o1" })
-
-    mocks.findEligibleOrgs.mockResolvedValueOnce({
-      success: true,
-      orgs: [
-        { org_uuid: "o1", org_name: "One" },
-        { org_uuid: "o2", org_name: "Two" },
-      ],
-    })
-    const pick = await run(appRow(), params())
-    expect(pick.kind).toBe("pick")
+  it("refuses, binds or asks depending on how many organisations give access", async () => {
+    const one = { org_uuid: "o1", org_name: "One" }
+    const two = { org_uuid: "o2", org_name: "Two" }
+    const withOrgs = (orgs: unknown) => {
+      mocks.listAccessibleOrgs.mockResolvedValueOnce(orgs)
+      return run(appRow(), params())
+    }
+    expect(oauthError(await withOrgs({ error: true, message: "boom" }))).toBe("server_error")
+    expect(oauthError(await withOrgs({ success: true, orgs: [] }))).toBe("access_denied")
+    expect(await withOrgs({ success: true, orgs: [one] })).toEqual({ kind: "bound", org_uuid: "o1" })
+    expect(await withOrgs({ success: true, orgs: [one, two] })).toEqual({ kind: "pick", orgs: [one, two] })
   })
 })
 

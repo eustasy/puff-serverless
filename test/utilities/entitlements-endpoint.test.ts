@@ -38,14 +38,13 @@ beforeEach(() => {
 })
 
 describe("validateEntitlementKey", () => {
-  it("accepts the tier key and any perm:* key", () => {
-    expect(validateEntitlementKey("license:tier")).toBeNull()
+  it("accepts any perm:* key", () => {
     expect(validateEntitlementKey("perm:export")).toBeNull()
   })
 
   it("rejects the bare perm prefix and unrelated keys", async () => {
     const rejected = validateEntitlementKey("perm:")
-    const other = validateEntitlementKey("license:floating:max")
+    const other = validateEntitlementKey("license:tier")
     expect(rejected).toBeInstanceOf(Response)
     expect((rejected as Response).status).toBe(400)
     expect(other).toBeInstanceOf(Response)
@@ -57,7 +56,7 @@ describe("createGranteeEntitlementListHandler", () => {
   const handler = createGranteeEntitlementListHandler({ kv, paramName: "team_uuid", granteeType: "team", urlSegment: "teams" })
 
   beforeEach(() => {
-    kv.readKeyValues.mockReset().mockResolvedValue({ success: true, pairs: [{ kv_key: "license:tier", kv_value: "pro" }], status: 200 })
+    kv.readKeyValues.mockReset().mockResolvedValue({ success: true, pairs: [{ kv_key: "perm:export", kv_value: "pro" }], status: 200 })
     kv.searchKeyValues.mockReset().mockResolvedValue({ success: true, pairs: [], status: 200 })
   })
 
@@ -69,7 +68,7 @@ describe("createGranteeEntitlementListHandler", () => {
   it("renders the table from readKeyValues, scoped to the app owner", async () => {
     const response = await handler.onRequestGet(ctx())
     expect(response.status).toBe(200)
-    expect(await response.text()).toContain("license:tier")
+    expect(await response.text()).toContain("perm:export")
     expect(kv.readKeyValues).toHaveBeenCalledWith(expect.anything(), "t1", { type: "app", app_uuid: "app-1" })
   })
 
@@ -126,7 +125,7 @@ describe("createGranteeEntitlementSetHandler", () => {
   })
 
   it("403s without write permission", async () => {
-    const response = await handler.onRequestPost(ctx({ orgRoles: ["member"], request: formRequest({ key: "license:tier", value: "pro" }) }))
+    const response = await handler.onRequestPost(ctx({ orgRoles: ["member"], request: formRequest({ key: "perm:export", value: "pro" }) }))
     expect(response.status).toBe(403)
   })
 
@@ -141,11 +140,11 @@ describe("createGranteeEntitlementSetHandler", () => {
   })
 
   it("sets the value, emits an event, and triggers a refresh", async () => {
-    const response = await handler.onRequestPost(ctx({ request: formRequest({ key: "license:tier", value: "pro" }) }))
+    const response = await handler.onRequestPost(ctx({ request: formRequest({ key: "perm:export", value: "pro" }) }))
     expect(response.status).toBe(201)
     expect(await response.text()).toContain("granted")
     expect(response.headers.get("HX-Trigger")).toBe("appEntitlementsChanged")
-    expect(kv.setKeyValue).toHaveBeenCalledWith(expect.anything(), "t1", { type: "app", app_uuid: "app-1" }, "license:tier", "pro")
+    expect(kv.setKeyValue).toHaveBeenCalledWith(expect.anything(), "t1", { type: "app", app_uuid: "app-1" }, "perm:export", "pro")
     expect(mocks.emitFromContext).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ event_type: "org.team.entitlements.set" })
@@ -161,14 +160,14 @@ describe("createGranteeEntitlementSetHandler", () => {
 
   it("surfaces a set failure without emitting an event", async () => {
     kv.setKeyValue.mockResolvedValue({ success: false, message: "boom", status: 500 })
-    const response = await handler.onRequestPost(ctx({ request: formRequest({ key: "license:tier", value: "pro" }) }))
+    const response = await handler.onRequestPost(ctx({ request: formRequest({ key: "perm:export", value: "pro" }) }))
     expect(response.status).toBe(500)
     expect(mocks.emitFromContext).not.toHaveBeenCalled()
   })
 
   it("propagates a grantee-not-in-org failure", async () => {
     mocks.assertGranteeInOrg.mockResolvedValue({ success: false, message: "not a member", status: 404 })
-    expect((await handler.onRequestPost(ctx({ request: formRequest({ key: "license:tier", value: "pro" }) }))).status).toBe(404)
+    expect((await handler.onRequestPost(ctx({ request: formRequest({ key: "perm:export", value: "pro" }) }))).status).toBe(404)
   })
 
   it("builds a user grantee and emits user-targeted metadata", async () => {
@@ -179,7 +178,7 @@ describe("createGranteeEntitlementSetHandler", () => {
       granteeType: "user",
       eventType: "org.user.entitlements.set",
     })
-    await userHandler.onRequestPost(ctx({ params: { user_uuid: "u9" }, request: formRequest({ key: "license:tier", value: "pro" }) }))
+    await userHandler.onRequestPost(ctx({ params: { user_uuid: "u9" }, request: formRequest({ key: "perm:export", value: "pro" }) }))
     expect(mocks.assertGranteeInOrg).toHaveBeenCalledWith(expect.anything(), "o1", { type: "user", user_uuid: "u9" })
     expect(mocks.emitFromContext).toHaveBeenCalledWith(
       expect.anything(),
@@ -208,16 +207,16 @@ describe("createGranteeEntitlementRemoveHandler", () => {
   })
 
   it("403s without write permission", async () => {
-    const response = await handler.onRequestPost(ctx({ orgRoles: ["member"], request: formRequest({ key: "license:tier" }) }))
+    const response = await handler.onRequestPost(ctx({ orgRoles: ["member"], request: formRequest({ key: "perm:export" }) }))
     expect(response.status).toBe(403)
   })
 
   it("revokes the key, emits an event, and triggers a refresh", async () => {
-    const response = await handler.onRequestPost(ctx({ params: { user_uuid: "u9" }, request: formRequest({ key: "license:tier" }) }))
+    const response = await handler.onRequestPost(ctx({ params: { user_uuid: "u9" }, request: formRequest({ key: "perm:export" }) }))
     expect(response.status).toBe(200)
     expect(await response.text()).toContain("revoked")
     expect(response.headers.get("HX-Trigger")).toBe("appEntitlementsChanged")
-    expect(kv.deleteKeyValue).toHaveBeenCalledWith(expect.anything(), "u9", { type: "app", app_uuid: "app-1" }, "license:tier")
+    expect(kv.deleteKeyValue).toHaveBeenCalledWith(expect.anything(), "u9", { type: "app", app_uuid: "app-1" }, "perm:export")
     expect(mocks.emitFromContext).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ event_type: "org.user.entitlements.removed" })
@@ -226,7 +225,7 @@ describe("createGranteeEntitlementRemoveHandler", () => {
 
   it("surfaces a delete failure", async () => {
     kv.deleteKeyValue.mockResolvedValue({ success: false, message: "boom", status: 500 })
-    expect((await handler.onRequestPost(ctx({ request: formRequest({ key: "license:tier" }) }))).status).toBe(500)
+    expect((await handler.onRequestPost(ctx({ request: formRequest({ key: "perm:export" }) }))).status).toBe(500)
   })
 
   it("returns the parse error for a non-form body", async () => {
@@ -236,7 +235,7 @@ describe("createGranteeEntitlementRemoveHandler", () => {
 
   it("propagates a grantee-not-in-org failure", async () => {
     mocks.assertGranteeInOrg.mockResolvedValue({ success: false, message: "not a member", status: 404 })
-    expect((await handler.onRequestPost(ctx({ request: formRequest({ key: "license:tier" }) }))).status).toBe(404)
+    expect((await handler.onRequestPost(ctx({ request: formRequest({ key: "perm:export" }) }))).status).toBe(404)
   })
 
   it("builds a team grantee and emits team-targeted metadata", async () => {
@@ -247,7 +246,7 @@ describe("createGranteeEntitlementRemoveHandler", () => {
       granteeType: "team",
       eventType: "org.team.entitlements.removed",
     })
-    await teamHandler.onRequestPost(ctx({ params: { team_uuid: "t1" }, request: formRequest({ key: "license:tier" }) }))
+    await teamHandler.onRequestPost(ctx({ params: { team_uuid: "t1" }, request: formRequest({ key: "perm:export" }) }))
     expect(mocks.emitFromContext).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ target_team_uuid: "t1", target_user_uuid: undefined })

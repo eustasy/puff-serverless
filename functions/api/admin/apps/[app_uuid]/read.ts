@@ -9,13 +9,12 @@ export const onRequestGet: Handler<"app_uuid"> = async (context) => {
 
   const base = apiBase(app.app_uuid)
   const target = "#app-details-message"
-  const confirmMode =
-    app.app_licensing_mode === "none"
-      ? `<div class="form-group">
-          <label><input type="checkbox" name="confirm_mode" value="yes"> I understand that organisations without a subscription will lose access.</label>
-          <small>Needed only when changing the licensing mode from none.</small>
+  const confirmLicensing = app.app_free
+    ? `<div class="form-group">
+          <label><input type="checkbox" name="confirm_licensing" value="yes"> I understand that organisations without a subscription will lose access.</label>
+          <small>Needed only when changing a free app to licensed.</small>
         </div>`
-      : ""
+    : ""
   const toggle = app.app_active
     ? actionButton({
         url: `${base}/disable`,
@@ -39,7 +38,7 @@ export const onRequestGet: Handler<"app_uuid"> = async (context) => {
     <p>Client ID: <code>${escapeHtml(app.client_id)}</code></p>
     <form hx-post="${base}/update" hx-target="${target}" hx-swap="innerHTML">
       ${appDetailsFields(app)}
-      ${confirmMode}
+      ${confirmLicensing}
       <button type="submit" class="btn-save">Save</button>
     </form>
     ${toggle}`)

@@ -36,11 +36,11 @@ const app: AppRow = {
   client_id: "my-app",
   redirect_uris: ["https://a.example/cb"],
   app_active: true,
-  app_licensing_mode: "none",
+  app_free: true,
   app_default_trial_days: null,
   app_created_at: new Date("2026-05-01T00:00:00Z"),
 }
-const details = { name: "My App", redirect_uris: "https://a.example/cb", licensing_mode: "none", trial_days: "" }
+const details = { name: "My App", redirect_uris: "https://a.example/cb", licensing: "free", trial_days: "" }
 
 const secret = (over: Partial<AppSecretRow> = {}): AppSecretRow => ({
   app_secret_uuid: "s1",
@@ -159,7 +159,7 @@ describe("POST create", () => {
     expect(emitted).not.toContain(issued(db, /INTO app_secrets/)[0]!.values[3])
   })
 
-  it.each([{ client_id: "Bad ID" }, { name: " " }, { redirect_uris: "http://a.example" }, { licensing_mode: "free" }, { trial_days: "0" }])(
+  it.each([{ client_id: "Bad ID" }, { name: " " }, { redirect_uris: "http://a.example" }, { licensing: "seat" }, { trial_days: "0" }])(
     "rejects %j without querying",
     async (bad) => {
       const db = new FakeDb()
@@ -201,27 +201,27 @@ describe("every app endpoint", () => {
 })
 
 describe("GET read", () => {
-  it("escapes values and asks for confirmation before leaving the none mode", async () => {
+  it("escapes values and asks for confirmation before licensing a free app", async () => {
     const { body } = await run(read.onRequestGet, appDb({ ...app, app_name: '"><script>x</script>' }))
     expect(body).not.toContain("<script>")
     expect(body).toContain("I understand that organisations without a subscription will lose access.")
   })
 
-  it("drops that confirmation once a mode is set", async () => {
-    const { body } = await run(read.onRequestGet, appDb({ ...app, app_licensing_mode: "seat" }))
-    expect(body).not.toContain("confirm_mode")
+  it("drops that confirmation once the app is licensed", async () => {
+    const { body } = await run(read.onRequestGet, appDb({ ...app, app_free: false }))
+    expect(body).not.toContain("confirm_licensing")
   })
 })
 
 describe("POST update", () => {
   it("refuses to start licensing an app without confirmation", async () => {
     const db = appDb()
-    expect((await run(update.onRequestPost, db, { ...details, licensing_mode: "seat" })).status).toBe(409)
+    expect((await run(update.onRequestPost, db, { ...details, licensing: "licensed" })).status).toBe(409)
     expect(issued(db, /UPDATE/)).toEqual([])
   })
 
   it("accepts the change once confirmed", async () => {
-    const { response, status } = await run(update.onRequestPost, appDb(), { ...details, licensing_mode: "seat", confirm_mode: "yes" })
+    const { response, status } = await run(update.onRequestPost, appDb(), { ...details, licensing: "licensed", confirm_licensing: "yes" })
     expect(status).toBe(200)
     expect(response.headers.get("HX-Trigger")).toBe("appChanged")
   })

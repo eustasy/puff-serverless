@@ -48,10 +48,10 @@ export const onRequestPost: Handler = async (context) => {
   const issuer = (env.APP_URL || "").replace(/\/$/, "")
 
   if (grant_type === "authorization_code") {
-    return handleAuthorizationCodeGrant(env, dbClient, app, form, issuer)
+    return handleAuthorizationCodeGrant(env, dbClient, app, form, issuer, () => {})
   }
   if (grant_type === "refresh_token") {
-    return handleRefreshTokenGrant(env, dbClient, app, form, issuer)
+    return handleRefreshTokenGrant(env, dbClient, app, form, issuer, () => {})
   }
   return oauthErrorResponse("unsupported_grant_type", `grant_type "${grant_type}" is not supported`)
 }

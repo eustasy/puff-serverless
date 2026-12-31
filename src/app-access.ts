@@ -2,6 +2,8 @@
 // made of `app_assignments`: each gives a tier to a built-in group, a team or a
 // person.
 
+import type { TierKind } from "./app-tiers.js"
+import { ENTITLED_STATUSES } from "./billing.js"
 import { assertGranteeInOrg } from "./entitlements.js"
 import { type GroupName, groupLabel } from "./groups.js"
 import { dbError } from "./utilities/db-error.js"
@@ -30,7 +32,8 @@ const COVERED = `covered AS (
   SELECT tm.user_uuid, a.tier, 2 AS rank FROM app_assignments a
     JOIN teams t ON t.team_uuid = a.team_uuid AND t.org_uuid = a.org_uuid
     JOIN team_members tm ON tm.team_uuid = t.team_uuid
-   WHERE a.org_uuid = $1 AND a.app_uuid = $2
+   WHERE EXISTS (SELECT 1 FROM organisation_members om WHERE om.org_uuid = a.org_uuid AND om.user_uuid = tm.user_uuid)
+     AND a.org_uuid = $1 AND a.app_uuid = $2
   UNION ALL
   SELECT a.user_uuid, a.tier, 1 AS rank FROM app_assignments a
    WHERE a.org_uuid = $1 AND a.app_uuid = $2 AND a.user_uuid IS NOT NULL
@@ -41,23 +44,93 @@ const COVERED = `covered AS (
 )`
 const WINNER = "rank ASC, price_cents DESC NULLS LAST, tier ASC"
 
+export interface AppAccess {
+  allowed: boolean
+  /** Null for a free app, or when access is refused. */
+  tier: string | null
+  kind: TierKind | null
+}
+
 /** The tier a person has the app on, or null when nothing on the access list covers them. */
 export async function resolveTier(
   dbClient: DbClient,
   org_uuid: string,
   app_uuid: string,
   user_uuid: string
-): Promise<Envelope<{ tier: string | null }>> {
+): Promise<Envelope<{ tier: string | null; kind: TierKind | null }>> {
   try {
-    const { rows } = await dbClient.query(`WITH ${COVERED} SELECT tier FROM priced WHERE user_uuid = $3 ORDER BY ${WINNER} LIMIT 1`, [
-      org_uuid,
-      app_uuid,
-      user_uuid,
-    ])
-    return { success: true, tier: rows[0]?.tier ?? null, status: 200 }
+    const { rows } = await dbClient.query(
+      `WITH ${COVERED}
+       SELECT tier, (SELECT t.kind FROM app_tiers t WHERE t.app_uuid = $2 AND t.tier = priced.tier) AS kind
+         FROM priced WHERE user_uuid = $3 ORDER BY ${WINNER} LIMIT 1`,
+      [org_uuid, app_uuid, user_uuid]
+    )
+    return { success: true, tier: rows[0]?.tier ?? null, kind: rows[0]?.kind ?? null, status: 200 }
   } catch (error) {
     return dbError("resolveTier", "Could not check app access.", error)
   }
+}
+
+const REFUSED = { success: true, allowed: false, tier: null, kind: null, status: 200 } as const
+
+/**
+ * Whether a person can use an app through an organisation: the one check that
+ * every sign-in and token refresh makes. A free app is open to anyone. Any
+ * other needs an active organisation with an active or trialing subscription,
+ * and a place on its access list. Using more than has been paid for does not
+ * matter here; see src/seats.ts.
+ */
+export async function checkAppAccess(
+  dbClient: DbClient,
+  app: { app_uuid: string; app_free: boolean },
+  org_uuid: string | null,
+  user_uuid: string
+): Promise<Envelope<AppAccess>> {
+  if (app.app_free) return { success: true, allowed: true, tier: null, kind: null, status: 200 }
+  if (!org_uuid) return REFUSED
+  try {
+    const { rowCount } = await dbClient.query(
+      `SELECT 1 FROM organisations o
+        WHERE o.org_uuid = $1 AND o.org_active = TRUE
+          AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_uuid = o.org_uuid AND s.app_uuid = $2 AND s.status = ANY($3))`,
+      [org_uuid, app.app_uuid, ENTITLED_STATUSES]
+    )
+    if (!rowCount) return REFUSED
+  } catch (error) {
+    return dbError("checkAppAccess", "Could not check app access.", error)
+  }
+  const found = await resolveTier(dbClient, org_uuid, app.app_uuid, user_uuid)
+  if (!found.success) return found
+  return found.tier ? { success: true, allowed: true, tier: found.tier, kind: found.kind, status: 200 } : REFUSED
+}
+
+/** The organisations a person can use a licensed app through, by the same rules as {@link checkAppAccess}. */
+export async function listAccessibleOrgs(
+  dbClient: DbClient,
+  app_uuid: string,
+  user_uuid: string
+): Promise<Envelope<{ orgs: { org_uuid: string; org_name: string }[] }>> {
+  let candidates: { org_uuid: string; org_name: string }[]
+  try {
+    const { rows } = await dbClient.query(
+      `SELECT DISTINCT o.org_uuid, o.org_name FROM organisations o
+         JOIN organisation_members om ON om.org_uuid = o.org_uuid AND om.user_uuid = $1
+        WHERE o.org_active = TRUE
+          AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_uuid = o.org_uuid AND s.app_uuid = $2 AND s.status = ANY($3))
+        ORDER BY o.org_name ASC, o.org_uuid ASC`,
+      [user_uuid, app_uuid, ENTITLED_STATUSES]
+    )
+    candidates = rows
+  } catch (error) {
+    return dbError("listAccessibleOrgs", "Could not list organisations.", error)
+  }
+  const orgs: typeof candidates = []
+  for (const org of candidates) {
+    const found = await resolveTier(dbClient, org.org_uuid, app_uuid, user_uuid)
+    if (!found.success) return found
+    if (found.tier) orgs.push(org)
+  }
+  return { success: true, orgs, status: 200 }
 }
 
 /** How many people are on each tier of the access list. Tiers that cover nobody are included as 0. */
@@ -99,7 +172,9 @@ export async function listAssignments(
                    WHERE om.org_uuid = a.org_uuid
                      AND ((a.group_name = 'everyone' AND om.role <> 'guest') OR a.group_name = om.role))
                 WHEN a.team_uuid IS NOT NULL THEN (
-                  SELECT count(DISTINCT tm.user_uuid) FROM team_members tm WHERE tm.team_uuid = a.team_uuid)
+                  SELECT count(DISTINCT tm.user_uuid) FROM team_members tm
+                    JOIN organisation_members om ON om.org_uuid = a.org_uuid AND om.user_uuid = tm.user_uuid
+                   WHERE tm.team_uuid = a.team_uuid)
                 ELSE (
                   SELECT count(DISTINCT om.user_uuid) FROM organisation_members om
                    WHERE om.org_uuid = a.org_uuid AND om.user_uuid = a.user_uuid)
