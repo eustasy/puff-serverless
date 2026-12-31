@@ -200,7 +200,7 @@ Cloudflare Queues are for asynchronous **work delivery**, not for caching or fir
 
 ## OAuth 2.1 / OIDC endpoints (Puff as provider)
 
-Puff is itself an OAuth 2.1 / OpenID Connect provider. Registered apps log their users in with Puff via the Authorization Code flow with PKCE. **Confidential clients only** — every app has a `client_secret` and authenticates on `/oauth/token` via HTTP Basic (`client_secret_basic`) or body params (`client_secret_post`). PKCE is required on every code exchange regardless (OAuth 2.1, `S256` only).
+Puff is itself an OAuth 2.1 / OpenID Connect provider. Registered apps log their users in with Puff via the Authorization Code flow with PKCE. **Confidential clients only** — every app has one or more client secrets (hashed in `app_secrets`, so they can overlap during rotation) and authenticates on `/oauth/token` via HTTP Basic (`client_secret_basic`) or body params (`client_secret_post`). PKCE is required on every code exchange regardless (OAuth 2.1, `S256` only).
 
 | Endpoint                            | Method       | Purpose                                                                                                                                                                                                                                    |
 | ----------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

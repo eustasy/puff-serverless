@@ -14,4 +14,4 @@ CREATE TABLE public.app_secrets (
     CONSTRAINT app_secrets_pkey PRIMARY KEY (app_secret_uuid ASC),
     CONSTRAINT app_secrets_app_uuid_fkey FOREIGN KEY (app_uuid) REFERENCES public.apps(app_uuid) ON DELETE CASCADE,
     INDEX idx_app_secrets_app_uuid (app_uuid ASC)
-) LOCALITY REGIONAL BY TABLE IN PRIMARY REGION
+) LOCALITY REGIONAL BY TABLE IN PRIMARY REGION;

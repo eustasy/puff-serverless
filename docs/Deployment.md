@@ -16,6 +16,7 @@ Shipping Puff to production. Every step is intended to be runnable as-is — sub
 - [8. Attach a custom domain](#8-attach-a-custom-domain)
 - [Post-deploy checklist](#post-deploy-checklist)
 - [Re-deploys](#re-deploys)
+  - [Moving client secrets to `app_secrets`](#moving-client-secrets-to-app_secrets)
 - [Rolling back](#rolling-back)
 
 ## Prerequisites
@@ -47,6 +48,7 @@ $PSQL < sql/organisation_invitations.sql
 
 # 3. apps (no FK deps; can land any time after users)
 $PSQL < sql/apps.sql
+$PSQL < sql/app_secrets.sql   # depends on apps
 
 # 4. The six KV tables (depend on users, organisations, and apps)
 $PSQL < sql/user_key_values.sql
@@ -216,17 +218,9 @@ After saving, copy the **Signing secret** (`whsec_…`) shown on the endpoint de
 
 ### Configure products and prices
 
-For each app registered in Puff, create a Stripe Product (one per app) and one or more Prices (one per tier). Then seed the `billing_pricing` table with a row per `(app_uuid, tier)`, setting `provider_price_id` to the Stripe Price ID (`price_…`):
+For each app registered in Puff, create a Stripe Product (one per app) and one or more Prices (one per tier). Then open the app on `/admin/apps`, add its tiers under **Licensing**, and add each tier's price under **Pricing** with its Stripe Price ID (`price_…`). Enter the price in cents. Prices are billed by `month` or `year`; no other interval is accepted.
 
-```sql
-INSERT INTO billing_pricing
-  (pricing_uuid, app_uuid, tier, price_cents, currency, billing_interval, provider_price_id)
-VALUES
-  (gen_random_uuid(), '<app_uuid>', 'basic', 1000, 'usd', 'month', 'price_…'),
-  (gen_random_uuid(), '<app_uuid>', 'pro',   3000, 'usd', 'month', 'price_…');
-```
-
-`billing_interval` is free-form — it mirrors whatever Stripe's Price has configured and is shown in the billing UI. For `usage`-mode apps, create a **Billing Meter** in the Stripe Dashboard (Billing → Meters → Create meter) and note the `event_name` — it must match the `metric` string your apps send to `POST /api/billing/usage/[app_uuid]`. No `billing_pricing` row is required for pure usage-metered apps if there is no fixed per-seat price component.
+For `usage`-mode apps, create a **Billing Meter** in the Stripe Dashboard (Billing → Meters → Create meter) and note the `event_name` — it must match the `metric` string your apps send to `POST /api/billing/usage/[app_uuid]`. No `billing_pricing` row is required for pure usage-metered apps if there is no fixed per-seat price component.
 
 ### Billing-contact email and the hourly cron
 
@@ -307,7 +301,7 @@ After the first deploy, verify each surface works end-to-end. The audit log (`au
 - **Enable 2FA** → QR code renders inline (SVG, not a `data:` URL); `account.2fa.setup.verified` row.
 - **`/.well-known/jwks.json`** returns the active public JWK.
 - **`/.well-known/openid-configuration`** advertises endpoints matching your `APP_URL`.
-- **Row-Level TTL is installed** — `SHOW SCHEDULES;` lists one `row-level-ttl` schedule for each of `totp_used_codes`, `app_floating_sessions`, `sessions`, `tokens`, `audit_events`. Recent runs: `WITH x AS (SHOW JOBS) SELECT * FROM x WHERE job_type = 'ROW LEVEL TTL' ORDER BY created DESC LIMIT 20;`
+- **Row-Level TTL is installed** — `SHOW SCHEDULES;` lists one `row-level-ttl` schedule for each of `totp_used_codes`, `app_floating_sessions`, `sessions`, `tokens`, `audit_events`, `app_secrets`. Recent runs: `WITH x AS (SHOW JOBS) SELECT * FROM x WHERE job_type = 'ROW LEVEL TTL' ORDER BY created DESC LIMIT 20;`
 - **Worker cron is registered** — `wrangler deploy` prints `Cron Triggers: 0 0 * * *`. The daily tick drives `maybeRotateSigningKey` (see [Operations.md → OAuth signing-key rotation](Operations.md#oauth-signing-key-rotation)); it rotates the key once it is older than `OAUTH_KEY_ROTATION_INTERVAL_DAYS` (default 7), so the first rotation after seeding KV lands a week later.
 - **HTTP response headers** — `curl -I https://auth.example.com/` shows the CSP, HSTS, and Reporting-Endpoints headers from `public/_headers`.
 - **Federated login** (if configured) — clicking each provider button lands at the provider, returns to `/login/<provider>/callback`, and either creates an account, logs in, or links the identity.
@@ -323,6 +317,40 @@ npm run deploy
 Schema changes need a separate import step against the live database (CockroachDB online schema changes are non-blocking, but plan additions of NOT NULL columns carefully — see CockroachDB's online-schema-change docs). The `sql/` directory is the source of truth; diff against what's currently deployed and apply the new statements with the SQL client.
 
 For variable changes, edit `wrangler.jsonc` and re-deploy. For secret changes, run `wrangler secret put` again and the next request picks up the new value (no redeploy needed).
+
+### Moving client secrets to `app_secrets`
+
+Client secrets used to be a single hash on `apps.client_secret`. They now live in `app_secrets`, so an app can hold several at once. A database created before this change needs migrating; a new one does not. Existing credentials keep working throughout.
+
+1. Create the table and its cleanup rule:
+
+   ```sh
+   $PSQL < sql/app_secrets.sql
+   $PSQL < sql/schedules.sql
+   ```
+
+2. Copy the existing secrets, **before** deploying:
+
+   ```sql
+   INSERT INTO app_secrets (app_secret_uuid, app_uuid, secret_name, secret_value, secret_algo)
+   SELECT gen_random_uuid()::STRING, a.app_uuid, 'Original', a.client_secret, 'SHA-384'
+   FROM apps AS a
+   WHERE a.client_secret IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM app_secrets AS s WHERE s.app_uuid = a.app_uuid);
+
+   ALTER TABLE apps ALTER COLUMN client_secret DROP NOT NULL;
+   ```
+
+   Do not run the copy again after deploying: it could restore a secret that has since been revoked.
+
+3. Deploy, then confirm that people can sign in to an existing app. Its **Original** secret on `/admin/apps` should show a recent last-used time.
+4. Drop the old column:
+
+   ```sql
+   ALTER TABLE apps DROP COLUMN client_secret;
+   ```
+
+Until step 4, you can still roll back the Worker. The previous version accepts only the original secrets, so apps registered or rotated since the deploy will not be able to sign anyone in.
 
 ## Rolling back
 

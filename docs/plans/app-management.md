@@ -1,19 +1,19 @@
 # Operator app management — design
 
-Status: **approved**. Closes the last open item in `phase-1-7-parity.md` (Phase 7, operator app-management UI).
+Status: **implemented**. Closes the last open item in `phase-1-7-parity.md` (Phase 7, operator app-management UI).
 
 ## Intent
 
 Operators can take an app from nothing to fully usable in the browser: registration, redirect URIs, licensing, pricing and credentials. Today every step is hand-written SQL. Rotating a client secret must no longer cause an outage.
 
-**Goals**
+### Goals
 
 - No SQL needed to register, configure, price, disable or re-enable an app.
 - Secrets can overlap, so an app can switch to a new one before the old one stops working.
 - Existing apps keep working through the migration with their current credentials.
 - Every change is audited.
 
-**Non-goals**
+### Non-goals
 
 - Deleting apps. Deletion cascades into licensing, pricing, subscriptions and usage; disabling covers the need.
 - Creating Stripe products, prices or meters. Operators paste in the Stripe price ID.

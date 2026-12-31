@@ -84,7 +84,7 @@ applyTo: "**"
 ## OAuth provider (Puff issues tokens)
 
 - Authorization Code flow with PKCE (`S256` only — OAuth 2.1; no implicit flow).
-- Confidential clients only: every app has a hashed `client_secret`. Authenticated on `/oauth/token` via HTTP Basic or body params.
+- Confidential clients only: every app has one or more client secrets, stored hashed in `app_secrets`. A plaintext secret is shown once, on creation, and must never be logged or audited. Authenticated on `/oauth/token` via HTTP Basic or body params.
 - Access tokens are signed JWTs (`ES256`), not stored — verified by signature. Authorization codes and refresh tokens are stored in `oauth_grants` and consumed atomically.
 - Refresh-token rotation chains: each rotation links via `parent_grant_value`. Suspected reuse triggers `revokeRefreshTokenChain` on the whole chain (defence against stolen-refresh-token replay).
 - Signing key lives in the `KV_OAUTH_KEYS` namespace (`oauth:keys:active` / `oauth:keys:retired`); a daily cron rotates it automatically once a week via `src/oauth-keys-rotation.ts`. The Wrangler secrets `OAUTH_SIGNING_KEY_PRIVATE` / `OAUTH_SIGNING_KEY_PREVIOUS_PUBLIC` remain as a migration fallback (`src/oauth-keys.ts` reads KV first). The retired key stays in JWKS for a two-hour overlap so in-flight tokens validate through the transition. Full procedure and operator endpoints in `docs/Operations.md → OAuth signing-key rotation`.

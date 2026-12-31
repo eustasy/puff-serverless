@@ -51,7 +51,7 @@ Terse reference for AI tooling. Long-form prose lives in `docs/Architecture.md`,
   - `oauth-state-cookie.ts` (federated-login state + PKCE cookie).
   - `next.ts` (`login_next` cookie helpers for post-login redirect).
   - `entitlements-endpoint.ts`, `keyvalues-endpoint.ts`, `keyvalues-shared.ts` (KV / entitlement endpoint plumbing).
-- `sql/` — CockroachDB schema, one file per table. Import order: see `docs/Deployment.md` (`users.sql` first; then organisations/teams/members/invitations; then `apps.sql`; then the six `*_key_values.sql`; then `oauth_grants.sql` / `oauth_consents.sql`; then `app_floating_sessions.sql`; then `external_identities.sql` / `federated_signup_tokens.sql`; then per-user tables; `audit_events.sql` has no FK dependencies and can land any time).
+- `sql/` — CockroachDB schema, one file per table. Import order: see `docs/Deployment.md` (`users.sql` first; then organisations/teams/members/invitations; then `apps.sql` and `app_secrets.sql`; then the six `*_key_values.sql`; then `oauth_grants.sql` / `oauth_consents.sql`; then `app_floating_sessions.sql`; then `external_identities.sql` / `federated_signup_tokens.sql`; then per-user tables; `audit_events.sql` has no FK dependencies and can land any time).
 
 ## API Design
 
