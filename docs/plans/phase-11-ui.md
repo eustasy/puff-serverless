@@ -113,7 +113,7 @@ Signed out
 
 Signed in: you
   /apps                                     My apps; where sign-in lands
-  /account                                  Emails
+  /account/emails                           Emails
   /account/security                         Password, 2FA, passkeys, linked accounts, sessions
   /organisations                            Your organisations, and create one
 
@@ -241,15 +241,12 @@ Each app stores two new addresses, both optional and set by the operator at `/ad
 - Both are nullable `STRING` columns on `apps`. An empty field clears the address.
 - Only `https://` addresses are accepted, plus `http://localhost` for development. Anything else, `javascript:` in particular, is refused when saved, and both go through `escapeHtml` when shown.
 - The app link is not a redirect URI and is never used as one, so it plays no part in deciding where sign-in codes are sent.
-- On the live database, add both columns before deploying the code that reads them.
 
-### Your pages (`/account`, `/account/security`, `/organisations`)
+### Your pages (`/account/emails`, `/account/security`, `/organisations`)
 
 Job: manage the personal account. `public/account.html` is replaced by pages rendered in `functions/`. Remove: Stored Data section (fixed constraint), all Refresh buttons (F4), the stray mid-page Log Out link (F2, F3).
 
-#### Emails (`/account`)
-
-Keeps its address so that existing links work.
+#### Emails (`/account/emails`)
 
 - Each address, marked Primary, Verified or Unverified (F9), with named actions (A10): Make primary (verified addresses only), Remove (not the primary) and Resend verification (unverified only).
 - Add an email address, with its feedback beside the form (F8).
@@ -405,7 +402,7 @@ Each stage ships independently; `npm run lint && npm run build && npm test` gree
 - [ ] **Stage 1 — Design system.** Rewrite `main.css` (tokens + components) keeping all existing class names rendering sensibly; define `.badge` variants and resolve `form-input` (F9); new loading indicator (A7, A12); focus styles (A6); palette (A5). Add the stylesheet + viewport to the consent screen and error page (F10) — markup otherwise untouched. Lowest-risk, highest-coverage stage.
 - [ ] **Stage 2 — Message + fragment groundwork.** `responses.ts` helpers gain live-region/non-colour state (A1, A4); fragment sweep for captions, scope, named actions, confirms, empty states (A9–A11, F12).
 - [ ] **Stage 3 — Signed-out flow.** Root redirect (F1, deletes `index.html`'s index); rebuild login, register, 2FA, reset ×2, password-upgrade, logout-as-confirmation (F2, F5–F7, F13, A13, A14).
-- [ ] **Stage 4 — Sidebar and your pages.** `/api/navigation` with tests for each role, the sidebar, organisation switcher, account menu and skip link in `signedInPage`, then Emails, Security and Organisations: remove Stored Data + Refresh buttons (F2–F4, F8, A2, A3). Delete `public/account.html` and update the `/account` entries in `functions/_middleware.ts` and `run_worker_first`.
+- [ ] **Stage 4 — Sidebar and your pages.** `/api/navigation` with tests for each role, the sidebar, organisation switcher, account menu and skip link in `signedInPage`, then Emails, Security and Organisations: remove Stored Data + Refresh buttons (F2–F4, F8, A2, A3). Delete `public/account.html` and remove the `/account` entries from `functions/_middleware.ts` and `run_worker_first`.
 - [ ] **Stage 5 — My apps.** Add `app_link` and `app_homepage` to `sql/apps.sql`, `src/apps.ts` and the operator's app forms; a function that lists a person's apps, with tests that it agrees with `checkAppAccess`; its fragment and the `/apps` page; and the route that opens an app through an organisation, with the consent screen's use of it. Then change the default destination after sign-in, and for signed-in visitors to `/`, `/login` and `/register`, from `/account` to `/apps`.
 - [ ] **Stage 6 — Organisation surfaces.** Split the org page into Overview, People, Teams and Settings (h1, role descriptions, danger zone — F11); restyle Apps and Billing; invite, federated-signup, consent-screen content polish.
 - [ ] **Stage 7 — Operator pages.** Restyle Apps & pricing; add Subscriptions & usage, and System.

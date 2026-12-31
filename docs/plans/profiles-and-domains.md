@@ -124,7 +124,7 @@ Every page that changes with the organisation has the organisation in its addres
 | `/organisations/:org_uuid/profile`  | New. Your name and address in this organisation, what is locked, and Leave       |
 | `/organisations/:org_uuid/people`   | Shows profile names and addresses; admins edit names; marks staff who do not fit |
 | `/organisations/:org_uuid/settings` | Domains and locks                                                                |
-| `/account`                          | Personal name, and which profile uses each address                               |
+| `/account/emails`                   | Personal name, and which profile uses each address                               |
 | `/organisations`                    | Offers from verified domains, with Join and No thanks                            |
 | `/invite`                           | Shows the name and address the organisation will see                             |
 
@@ -144,9 +144,7 @@ The last owner cannot leave, by the rule that already stops them being removed.
 
 - A profile is its own table because `organisation_members` has one row for each role.
 - A unique index on `domain`, covering only rows that are verified and not lapsed, keeps each domain with one organisation.
-- Missing profiles fall back to the personal name and primary address, so existing members need no data change.
-- Sessions with no `sign_in_method` are treated as `provider`, so a linked sign-in lock asks for a fresh sign-in.
-- On the live database, add the tables and columns before deploying the code that reads them.
+- Every way of joining creates the profile, so nothing falls back to the person's own name or address.
 - Joining, leaving, profile changes, domain changes and lock changes are all recorded as audit events.
 
 ## Stages
