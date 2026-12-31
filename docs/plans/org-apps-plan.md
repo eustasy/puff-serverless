@@ -6,8 +6,9 @@
 **Goal:** Let organisations buy apps and choose who uses them, and make sign-in enforce it.
 
 **Architecture:** An `app_assignments` table holds each organisation's access list. `src/app-access.ts` resolves a person to a tier from it,
-and every OAuth path uses that one check. Subscriptions gain one line per tier with an accepted quantity, which is what Stripe bills.
-`src/seats.ts` counts use, records shortfalls and warns billing admins.
+and every OAuth path uses that one check. Each tier is `seat`, `floating` or `usage`. Subscriptions gain one line per tier with an accepted
+quantity, which is what Stripe bills. `src/metering.ts` works out metered charges and sends them as invoice items. `src/seats.ts` counts
+use, records shortfalls and warns billing admins.
 
 **Tech Stack:** Cloudflare Pages Functions, CockroachDB through `pg`, HTMX 4, Stripe REST API, Vitest.
 
@@ -22,6 +23,8 @@ and every OAuth path uses that one check. Subscriptions gain one line per tier w
 - Buying, cancelling and accepting need `org:billing:write`. Access lists and pools need `org:entitlements:write`. Page data needs
   `org:entitlements:read`.
 - "Live" means `trialing` or `active` (`ENTITLED_STATUSES`) for access, and anything except `canceled` and `incomplete` for buying again.
+- Money is never held in floating point. Unit prices are `DECIMAL` in minor units, handled as integer micro-cents in TypeScript and rounded
+  to a whole cent once, at the end.
 - Months are UTC calendar months, stored as a `DATE` on the first of the month.
 - Every write emits an audit event. An audit, count or email failure never blocks sign-in.
 - No migration. New SQL files end with a semicolon.
@@ -34,11 +37,51 @@ and every OAuth path uses that one check. Subscriptions gain one line per tier w
 - Two people signing in at the same moment for the last floating place: only one gets it.
 - The last sign-in of one month and the first of the next count in different months.
 - A declined card while accepting more seats leaves the existing subscription active and the accepted number unchanged.
+- A monthly charge run that stops halfway, or runs twice, charges each metric exactly once.
 - An organisation, team, person or subscription ID from another organisation returns 404 and changes nothing.
 
 ---
 
-### Task 1: Access lists
+### Task 1: Tiers with their own kind
+
+**Files:**
+
+- Create: `sql/app_tiers.sql`, `src/app-tiers.ts`, `src/pricing.ts`, `test/app-tiers.test.ts`, `test/pricing.test.ts`
+- Modify: `sql/apps.sql` (`app_free BOOL NOT NULL DEFAULT true` replaces `app_licensing_mode`), `sql/billing_pricing.sql` (add
+  `price_bands JSONB NOT NULL`), `types.d.ts`, `src/apps.ts`, `src/app-licensing.ts`, `src/billing.ts`, `src/billing-stripe.ts`,
+  `src/utilities/{admin-apps,app-validation}.ts`, the operator licensing and pricing endpoints, and their tests
+
+**Interfaces:**
+
+- Produces:
+  - `type TierKind = "seat" | "floating" | "usage"`, `AppTierRow { app_uuid, tier, label, kind, default_pool }`
+  - `listTiers(dbClient, app_uuid)`, `setTier(dbClient, app_uuid, { tier, label, kind, default_pool })`,
+    `removeTier(dbClient, app_uuid, tier)`
+  - `type PriceBand = { up_to: number | null; unit_cents: string; flat_cents: string }`
+  - `costOf(bands: PriceBand[], quantity: number): number` in whole cents
+  - Provider method
+    `getPrice(priceId): Promise<{ currency: string; interval: string; interval_count: number; active: boolean; metered: boolean; tiers_mode: "graduated" | "volume" | null; bands: PriceBand[] }>`
+  - `setPricing(dbClient, provider, app_uuid, { tier, provider_price_id })`
+
+- [ ] **Step 1: Write failing tests.**
+
+| Test                                                                        | Expected                                                           |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `costOf` with $10 to 10 and $9 to 100, for 1, 10, 11, 25                    | 1000, 10000, 10900, 23500                                          |
+| `costOf` with a flat price, and for 0                                       | quantity x price; 0                                                |
+| `costOf` above the last finite band                                         | throws, so callers refuse the quantity                             |
+| `setPricing`                                                                | currency, interval and bands stored from Stripe, not from the form |
+| `setPricing` with a volume, metered, inactive, one-off or two-monthly price | 400 with a message naming the problem                              |
+| `setPricing` with an unknown price ID                                       | 400, nothing stored                                                |
+| `setTier` changing kind while listed or subscribed                          | 409                                                                |
+| an app with "Pro" (`seat`) and "Pro Floating" (`floating`)                  | both listed with their own price                                   |
+
+- [ ] **Step 2: Implement.** `price_cents` stays as the price of one unit, for ordering. The operator form asks for the tier, label, kind,
+      default pool (floating only) and Stripe price ID.
+- [ ] **Step 3: Run** the listed tests, `test/api/admin-apps.test.ts`, `npm run lint` and `npm run build`; expect PASS. Commit
+      `Give each app tier its own kind and price bands.`
+
+### Task 2: Access lists
 
 **Files:**
 
@@ -64,17 +107,16 @@ and every OAuth path uses that one check. Subscriptions gain one line per tier w
       `COALESCE(group_name, team_uuid, user_uuid)`; `UNIQUE (org_uuid, app_uuid, grantee_id)`.
 - [ ] **Step 2: Write failing tests.**
 
-| Test                                            | Expected                                                    |
-| ----------------------------------------------- | ----------------------------------------------------------- |
-| `groupLabel("everyone", "Acme")`                | `Everyone in Acme`                                          |
-| `groupLabel("billing", "Acme")`                 | `Billing contacts`                                          |
-| `resolveTier` with no row                       | `tier: null`                                                |
-| `resolveTier` query                             | bound to organisation, app and person; ordered as in Step 3 |
-| `setAssignment` with a tier the app lacks       | 400, no insert                                              |
-| `setAssignment` with an outside team or person  | 404 from `assertGranteeInOrg`, no insert                    |
-| `setAssignment` twice for one grantee           | second call updates the tier, `created: false`              |
-| `setAssignment` with a second tier, `usage` app | 409 `This app uses one tier for the whole organisation.`    |
-| `removeAssignment` for another organisation     | 404                                                         |
+| Test                                           | Expected                                                    |
+| ---------------------------------------------- | ----------------------------------------------------------- |
+| `groupLabel("everyone", "Acme")`               | `Everyone in Acme`                                          |
+| `groupLabel("billing", "Acme")`                | `Billing contacts`                                          |
+| `resolveTier` with no row                      | `tier: null`                                                |
+| `resolveTier` query                            | bound to organisation, app and person; ordered as in Step 3 |
+| `setAssignment` with a tier the app lacks      | 400, no insert                                              |
+| `setAssignment` with an outside team or person | 404 from `assertGranteeInOrg`, no insert                    |
+| `setAssignment` twice for one grantee          | second call updates the tier, `created: false`              |
+| `removeAssignment` for another organisation    | 404                                                         |
 
 - [ ] **Step 3: Implement.** Both `resolveTier` and `countPeopleByTier` use this rule, so keep it in one SQL constant that yields
       `(user_uuid, tier, rank, price_cents)`:
@@ -103,7 +145,7 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - [ ] **Step 5: Run** `npx vitest run test/groups.test.ts test/app-access.test.ts && npm run lint`; expect PASS. Commit
       `Add per-organisation access lists for apps.`
 
-### Task 2: One subscription line per tier
+### Task 3: One subscription line per tier
 
 **Files:**
 
@@ -115,24 +157,24 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 
 **Interfaces:**
 
-- Consumes: `app_assignments` from Task 1
+- Consumes: `app_assignments` from Task 2
 - Produces:
-  - `ProviderSubscription.items: { id: string; price_id: string; quantity: number | null }[]`
+  - `ProviderSubscription.items: { id: string; price_id: string; quantity: number }[]`
   - Provider method
     `setItemQuantity(providerSubscriptionId, { itemId: string | null; priceId: string; quantity: number; prorationBehavior: ProrationBehavior }): Promise<ProviderSubscription>`
-  - `createCheckoutSession` takes `lines: { priceId: string; quantity: number | null }[]` instead of `priceId`
+  - `createCheckoutSession` takes `lines: { priceId: string; quantity: number }[]` instead of `priceId`
   - `startSubscriptionCheckout(dbClient, provider, { org_uuid, app, quantities: Record<string, number>, customerId, successUrl, cancelUrl })`
   - `listSubscriptionItems(dbClient, subscription_uuid): Promise<Envelope<{ items: SubscriptionItemRow[] }>>`
   - `acceptQuantity(dbClient, provider, { org_uuid, app_uuid, tier, quantity, in_use }): Promise<Envelope<{ previous: number }>>`
 
-- [ ] **Step 1: Write the table.** PK `(subscription_uuid, tier)`; `provider_item_id`, `accepted_quantity INT NULL` (null for metered),
+- [ ] **Step 1: Write the table.** PK `(subscription_uuid, tier)`; `provider_item_id`, `accepted_quantity INT NOT NULL`,
       `warned_at TIMESTAMP NULL`, `warned_over INT NOT NULL DEFAULT 0`. Cascade from `subscriptions`.
 - [ ] **Step 2: Write failing tests.**
 
 | Test                                                                    | Expected                                                                      |
 | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | checkout with `{ basic: 40, pro: 10 }`                                  | two line items with those quantities                                          |
-| checkout for a `usage` app                                              | one line item, no `quantity` sent                                             |
+| checkout for a `usage` tier                                             | one line with quantity 1                                                      |
 | checkout with an empty access list, or a listed tier missing or below 1 | 400, provider not called                                                      |
 | checkout when a `canceled` or `incomplete` row exists                   | allowed                                                                       |
 | checkout when a `past_due` or `paused` row exists                       | 409                                                                           |
@@ -156,7 +198,7 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - [ ] **Step 5: Run** the billing, webhook and licensing tests, `npm run lint` and `npm run build`; expect PASS. Commit
       `Bill apps per tier with accepted quantities.`
 
-### Task 3: Seat use and floating pools
+### Task 4: Seat use and floating pools
 
 **Files:**
 
@@ -168,10 +210,10 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - Consumes: `SubscriptionItemRow`, `countPeopleByTier`
 - Produces:
   - `recordSeatUse(dbClient, org_uuid, app_uuid, user_uuid, tier, now?: Date): Promise<Envelope<{ first: boolean }>>`
-  - `quantitiesInUse(dbClient, app, org_uuid, now?: Date): Promise<Envelope<{ in_use: Record<string, number> }>>`: people this month for
-    `seat`, pool sizes for `floating`, empty for `usage`
-  - `getPool(dbClient, app_uuid, org_uuid, tier)` and `setPool(dbClient, app_uuid, org_uuid, tier, size)`; `getPool` falls back to the app's
-    default
+  - `quantitiesInUse(dbClient, app, org_uuid, now?: Date): Promise<Envelope<{ in_use: Record<string, number> }>>`: per tier: people this
+    month for `seat`, pool size for `floating`, 1 for a listed `usage` tier
+  - `getPool(dbClient, app_uuid, org_uuid, tier)` and `setPool(dbClient, app_uuid, org_uuid, tier, size)`; `getPool` falls back to the
+    tier's default
   - `checkoutFloatingSeat(dbClient, app_uuid, org_uuid, user_uuid, tier, ttl_seconds?)`
 
 - [ ] **Step 1: Write the tables.** `app_seat_usage` PK `(org_uuid, app_uuid, usage_month, user_uuid)` with `tier`. `app_pools` PK
@@ -194,7 +236,7 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - [ ] **Step 4: Run** `npx vitest run test/seats.test.ts test/app-floating-sessions.test.ts && npm run lint`; expect PASS. Commit
       `Count monthly seats and split floating pools by tier.`
 
-### Task 4: Enforce access at sign-in
+### Task 5: Enforce access at sign-in
 
 **Files:**
 
@@ -209,24 +251,24 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
   - `listAccessibleOrgs(dbClient, app, user_uuid): Promise<Envelope<{ orgs: { org_uuid: string; org_name: string }[] }>>`
   - Both grant handlers take a final `onSeatUsed: (org_uuid: string, tier: string) => void` argument, called only when `recordSeatUse`
     returns `first: true`
-- Removes: `isLicensed`, `findEligibleOrgs`, `summariseLicensing`, `LICENSE_TIER_KEY`
+- Removes: `isLicensed`, `findEligibleOrgs`, `summariseLicensing`, `LICENSE_TIER_KEY`, `LICENSE_TIERS_PREFIX`, `LICENSE_FLOATING_MAX_KEY`
 
 - [ ] **Step 1: Write failing tests**, starting with the three gaps in the spec.
 
-| Test                                                            | Expected                                 |
-| --------------------------------------------------------------- | ---------------------------------------- |
-| authorise, no organisation named, one listed but not subscribed | `access_denied`                          |
-| authorise, floating app, organisation named, no subscription    | `access_denied`                          |
-| refresh after access is removed                                 | `invalid_grant`, no new tokens           |
-| code exchange after access is removed                           | `invalid_grant`, no new tokens           |
-| `past_due`, `paused`, `canceled` or `incomplete` subscription   | not allowed                              |
-| disabled organisation                                           | not allowed                              |
-| `none` app                                                      | allowed with no organisation, no queries |
-| two accessible organisations                                    | picker lists exactly those two           |
-| `seat` app over its accepted quantity                           | allowed                                  |
-| `recordSeatUse` fails                                           | token still issued, error logged         |
-| `puff:entitlements` claim                                       | `tier` is the resolved tier in all modes |
-| setting `license:tier` through an entitlement endpoint          | 400                                      |
+| Test                                                            | Expected                                               |
+| --------------------------------------------------------------- | ------------------------------------------------------ |
+| authorise, no organisation named, one listed but not subscribed | `access_denied`                                        |
+| authorise, floating app, organisation named, no subscription    | `access_denied`                                        |
+| refresh after access is removed                                 | `invalid_grant`, no new tokens                         |
+| code exchange after access is removed                           | `invalid_grant`, no new tokens                         |
+| `past_due`, `paused`, `canceled` or `incomplete` subscription   | not allowed                                            |
+| disabled organisation                                           | not allowed                                            |
+| free app                                                        | allowed with no organisation, no queries               |
+| two accessible organisations                                    | picker lists exactly those two                         |
+| `seat` tier over its accepted quantity                          | allowed                                                |
+| `recordSeatUse` fails                                           | token still issued, error logged                       |
+| `puff:entitlements` claim                                       | `tier` is the resolved tier, `licensing_mode` its kind |
+| setting `license:tier` through an entitlement endpoint          | 400                                                    |
 
 - [ ] **Step 2: Implement.** `checkAppAccess` checks the active organisation and live subscription in one query, then calls `resolveTier`. A
       refused refresh releases any floating place and revokes the token chain. A database error returns `server_error` and does not revoke
@@ -234,7 +276,7 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - [ ] **Step 3: Run** `npx vitest run test/entitlements.test.ts test/oauth-claims.test.ts test/utilities && npm run lint`; expect PASS.
       Commit `Check subscription and access on every OAuth path.`
 
-### Task 5: Under-licensed warnings
+### Task 6: Under-licensed warnings
 
 **Files:**
 
@@ -272,7 +314,60 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
       `npx vitest run test/seats.test.ts test/cron.test.ts test/mailer.test.ts test/email-templates.test.ts && npm run lint`; expect PASS.
       Commit `Warn billing admins when an app is under-licensed.`
 
-### Task 6: Endpoints
+### Task 7: Metered charges
+
+**Files:**
+
+- Create: `sql/app_meters.sql`, `sql/usage_charges.sql`, `src/metering.ts`, `test/metering.test.ts`, and
+  `functions/api/admin/apps/[app_uuid]/meters/{list,set,remove}.ts`
+- Modify: `types.d.ts`, `src/usage.ts` (remove `syncUsageRollups`), `sql/usage_rollups.sql` (drop `synced_at`, add `max_quantity`),
+  `src/billing.ts` and `src/billing-stripe.ts` (replace `recordMeterEvent`), `src/cron.ts`, `functions/admin/apps/[app_uuid].ts`,
+  `src/hooks/events.ts`, and their tests
+
+**Interfaces:**
+
+- Produces:
+  - `AppMeterRow { app_uuid, metric, label, unit, meter_type: "total" | "level", unit_cents: string, block_size: string | null, block_cents: number | null }`
+  - `meterCost(meter, quantity: string): number` in whole cents
+  - `monthlyQuantity(dbClient, meter, org_uuid, month: string, upTo?: Date): Promise<Envelope<{ quantity: string }>>`
+  - `estimateCharges(dbClient, app_uuid, org_uuid, now?: Date)` for the app page
+  - `chargeCompletedMonths(dbClient, provider, now?: Date): Promise<Envelope<{ charged: number }>>`
+  - Provider methods
+    `createInvoiceItem({ customerId, subscriptionId, amountCents, currency, description, idempotencyKey }): Promise<{ id: string }>` and
+    `createInvoice({ customerId, idempotencyKey }): Promise<{ id: string }>`
+
+- [ ] **Step 1: Write the tables.** `usage_charges` PK `(org_uuid, app_uuid, metric, charge_month)`, with `quantity`, `amount_cents`,
+      `provider_invoice_item_id NULL`, `invoiced_at NULL`. It has no cascade from `app_meters`, so removing a meter keeps the history.
+- [ ] **Step 2: Write failing tests.** With 20 cents per GB and 1,000 GB for 10000 cents:
+
+| Test                                                  | Expected                                               |
+| ----------------------------------------------------- | ------------------------------------------------------ |
+| `meterCost` for 0, 300, 500, 700, 1000, 1200, 1700    | 0, 6000, 10000, 10000, 10000, 14000, 20000             |
+| `meterCost` with no block                             | quantity x unit price                                  |
+| `meterCost` for 3 units at 0.1 cents                  | 0, rounded once at the end                             |
+| `total` metric, 10 a day for 30 days                  | 300                                                    |
+| `level` metric, 50 every day of the month             | 50                                                     |
+| `level` metric, 100 reported once on day 16 of 30     | 50                                                     |
+| `level` metric held from the month before, no reports | the earlier level                                      |
+| two `level` reports in a day                          | the higher counts                                      |
+| run on the 1st                                        | last month not charged yet                             |
+| run on the 2nd, then again                            | charged once                                           |
+| run missed for a week                                 | charged on the next run                                |
+| Stripe fails, then succeeds                           | same idempotency key, one charge                       |
+| monthly plan; yearly plan; cancelled plan             | pending item; invoice created now; invoice created now |
+| days inside a free trial                              | not counted                                            |
+| block price not cheaper than the same units singly    | 400 when saving the meter                              |
+| meter currency                                        | always the app's; 409 if the app has no price yet      |
+
+- [ ] **Step 3: Implement.** Write the `usage_charges` row before calling Stripe, and store the item ID after. The daily job retries rows
+      with no item ID. Idempotency key: `usage:<org>:<app>:<metric>:<month>`. A charge of 0 is stored but not sent. A price change applies
+      to months not yet charged.
+- [ ] **Step 4: Add events** `APP_METER_SET`, `APP_METER_REMOVED` and `BILLING_USAGE_CHARGED`, severity `notice`.
+- [ ] **Step 5: Run**
+      `npx vitest run test/metering.test.ts test/usage.test.ts test/cron.test.ts test/billing-stripe.test.ts test/api && npm run lint && npm run build`;
+      expect PASS. Commit `Charge metered use with automatic block pricing.`
+
+### Task 8: Endpoints
 
 **Files:**
 
@@ -290,23 +385,23 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - [ ] **Step 1: Write failing tests** for each endpoint: 403 for each role that lacks the permission, 405 for other methods, escaping, the
       event header, and the audit event. Also:
 
-| Test                                                   | Expected                                                  |
-| ------------------------------------------------------ | --------------------------------------------------------- |
-| `access/set` with `grantee=group:everyone`, `tier=pro` | saved; `team:<uuid>` and `user:<uuid>` work the same way  |
-| `access/set` with an unknown prefix or group           | 400                                                       |
-| `quantities/accept` by an admin without billing        | 403, Stripe not called                                    |
-| `quantities/read` for an admin                         | shows the shortfall, no accept button                     |
-| `quantities/read` when 52 people are listed            | contains `52 people have access`                          |
-| `quantities/accept` with `1.5`, `-1` or `1000001`      | 400                                                       |
-| `status` while no subscription exists after checkout   | polls every 5 seconds, stops once live or after 2 minutes |
-| `subscribe` with a declined or unreachable Stripe      | message shown, nothing stored                             |
-| `billing/summary`                                      | app name, each tier's accepted quantity, any shortfall    |
+| Test                                                   | Expected                                                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------ |
+| `access/set` with `grantee=group:everyone`, `tier=pro` | saved; `team:<uuid>` and `user:<uuid>` work the same way           |
+| `access/set` with an unknown prefix or group           | 400                                                                |
+| `quantities/accept` by an admin without billing        | 403, Stripe not called                                             |
+| `quantities/read` for an admin                         | shows the shortfall, no accept button                              |
+| `quantities/read` when 52 people are listed            | contains `52 people have access`, and the month's metered estimate |
+| `quantities/accept` with `1.5`, `-1` or `1000001`      | 400                                                                |
+| `status` while no subscription exists after checkout   | polls every 5 seconds, stops once live or after 2 minutes          |
+| `subscribe` with a declined or unreachable Stripe      | message shown, nothing stored                                      |
+| `billing/summary`                                      | app name, each tier's accepted quantity, any shortfall             |
 
 - [ ] **Step 2: Implement.** `subscribe` reads `quantity:<tier>` fields and returns to the app page with `?checkout=done` or
       `?checkout=canceled`. Accepting and buying ask for confirmation with the price. `cancel` sends `billingChanged`.
 - [ ] **Step 3: Run** `npx vitest run test/api && npm run lint && npm run build`; expect PASS. Commit `Add organisation app endpoints.`
 
-### Task 7: Pages
+### Task 9: Pages
 
 **Files:**
 
@@ -320,21 +415,21 @@ Left-join `billing_pricing` on app and tier, then take the first row per person 
 - [ ] **Step 2: Implement** the layout in the spec. Message areas use `role="status"`, and each control has a label.
 - [ ] **Step 3: Run** `npx vitest run test/api && npm run lint && npm run build`; expect PASS. Commit `Add the organisation Apps pages.`
 
-### Task 8: Documentation and checks
+### Task 10: Documentation and checks
 
 **Files:**
 
 - Modify: `docs/{Architecture,Deployment,Hierarchy,Operations}.md`, `CLAUDE.md`,
   `.github/instructions/{architecture,database,security}.instructions.md`, `docs/plans/phase-9-billing.md`
 
-- [ ] **Step 1: Update the docs:** import order, the new tables, the app types in the spec's words, sign-in rules, warnings, and accepting
-      seats. Remove `license:tier` and `isLicensed`. Tick the Subscribe item in Phase 9.
+- [ ] **Step 1: Update the docs:** import order, replacing the Stripe Billing Meter setup, the new tables, the app types in the spec's
+      words, sign-in rules, warnings, and accepting seats. Remove `license:tier` and `isLicensed`. Tick the Subscribe item in Phase 9.
 - [ ] **Step 2: Run** `npm run lint && npm run build && npx vitest run --coverage`; expect PASS with thresholds met.
 - [ ] **Step 3: Run the Worker over HTTP** against a throwaway CockroachDB with a local fake Stripe. Import every SQL file in documented
       order. Cover: build an access list, buy, webhook, sign in by group, team and person, go over, accept, remove access and refresh,
-      cancel, buy again. Send two simultaneous sign-ins for the last floating place; expect one refusal.
+      cancel, buy again, and charge a month of storage. Send two simultaneous sign-ins for the last floating place; expect one refusal.
 - [ ] **Step 4: Commit** `Document organisation apps and per-seat billing.`
 - [ ] **Step 5: Review** the whole branch with one fresh reviewer, fix what matters, and rerun Step 2.
 
-**Manual checks before release:** a real Stripe test-mode checkout with two tiers, accepting more seats, a declined card while accepting,
-and a click-through of both pages in a browser.
+**Manual checks before release:** a real Stripe test-mode checkout with two tiers, accepting more seats across a price band, a metered
+charge on an invoice, a declined card while accepting, and a click-through of both pages in a browser.

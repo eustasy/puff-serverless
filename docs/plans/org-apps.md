@@ -16,7 +16,8 @@ goes up without a billing admin accepting it, or it uses more than it pays for w
 - An organisation can give an app to groups, teams and individual people, choosing a tier for each.
 - An organisation pays for the quantity its billing admins have accepted. Using more is allowed, and warns them that they are
   under-licensed.
-- Seats limit unique users in a month. Floating licences limit users at the same time.
+- Seats limit unique users in a month. Floating licences limit users at the same time. One app can offer both.
+- An app can also charge for metered use, such as storage, with cheaper blocks applied automatically.
 - Every sign-in and token refresh checks the subscription and the access list.
 
 ## Non-goals
@@ -27,7 +28,8 @@ goes up without a billing admin accepting it, or it uses more than it pays for w
 - A fixed price for a whole organisation. Having enough seats and giving access to Everyone does the same job.
 - Charging for, or cutting off, organisations that stay under-licensed. That comes later; this records what it will need.
 - Failed-payment and renewal emails, and the Phase 11 redesign.
-- Restricting free (`none`) apps. They stay open to anyone.
+- Discount codes, negotiated prices, and bundles across apps.
+- Restricting free apps. They stay open to anyone.
 
 ## Approaches
 
@@ -59,47 +61,88 @@ goes up without a billing admin accepting it, or it uses more than it pays for w
 - Everyone does not include guests. They are added through Guests, a team, or by name.
 - A person who leaves the organisation or team loses the access that came from it.
 
-## App types
+## Tiers and charges
 
-| App mode   | What is limited         | What the organisation pays                |
-| ---------- | ----------------------- | ----------------------------------------- |
-| `none`     | Nothing                 | Nothing                                   |
-| `seat`     | Unique users in a month | Tier price x accepted seats               |
-| `floating` | Users at the same time  | Tier price x accepted pool size           |
-| `usage`    | Nothing                 | The metered price, from the app's reports |
+An app is either free or licensed. A licensed app has one or more **tiers**, and any number of **metered charges**.
 
-- Every entry on the access list has a tier. Tiers can be mixed on `seat` and `floating` apps, and each is a separate line on one
-  subscription.
-- A person is on one tier per app. A personal entry beats a team, and a team beats a group. Between two of the same kind, the more expensive
-  tier wins.
-- Usage apps have one tier per organisation. Usage is reported for the whole organisation, so two tiers would both charge for all of it.
-- An app's prices must share a currency and billing interval, so that they fit on one subscription.
+### Tiers
+
+Each tier has a kind, so one app can offer "Pro" and "Pro Floating" side by side. This replaces the single licensing mode on the app.
+
+| Kind       | What is limited         | What the organisation pays                                |
+| ---------- | ----------------------- | --------------------------------------------------------- |
+| `seat`     | Unique users in a month | Price for the accepted number of seats                    |
+| `floating` | Users at the same time  | Price for the accepted pool size                          |
+| `usage`    | Nothing                 | A fixed price, which can be zero for apps that only meter |
+
+- Every entry on the access list has a tier. Tiers can be mixed, and each is a separate line on one subscription.
+- A person is on one tier per app. A personal entry beats a team, and a team beats a group. Between two of the same kind of entry, the tier
+  with the higher price for one unit wins.
+- An app's tiers must share a currency and billing interval, so that they fit on one subscription.
+
+#### Price bands
+
+A tier's price can change with quantity, for example $10 each for seats 1 to 10 and $9 each for 11 to 100. The operator sets this up in
+Stripe and pastes the price ID. Puff reads the amount, bands, currency and interval from Stripe, so they cannot disagree. Each band is
+charged at its own rate, so 25 seats cost 10 x $10 + 15 x $9 = $235. Prices that charge every seat at the last band's rate (Stripe's
+"volume" pricing) are refused, because buying 11 seats would cost less than 10.
 
 ### Seats
 
 - A person uses a seat the first time they are issued a token for the app in a calendar month (UTC). Being on the access list does not use
   one.
-- Each person counts once a month. If they change tier during the month, they count on the more expensive one.
+- Each person counts once a month. If they change tier during the month, they count on the one with the higher price.
 - Removing someone does not free their seat until the next month. Counts start again each month, on yearly plans too.
 
 ### Floating
 
-- The organisation sets a pool size per tier, starting from the operator's default. A full pool refuses new sign-ins.
+- The organisation sets a pool size per tier, starting from the operator's default for that tier. A full pool refuses new sign-ins.
 - Owners and admins can raise the pool at once. That leaves it under-licensed until a billing admin accepts the new size.
+
+### Metered charges
+
+A metered charge belongs to the app, not to a tier, so mixing tiers never charges twice. The operator enters the metric name, label, unit,
+price per unit and, optionally, a block size and block price.
+
+| Setting        | Example           |
+| -------------- | ----------------- |
+| Price per unit | $0.20 per GB      |
+| Block          | 1,000 GB for $100 |
+
+**The cheapest mix is applied automatically.** Nobody buys a block in advance. Whole blocks are charged at the block price, and the rest is
+charged per unit, but never more than one more block.
+
+| Used     | Charge                                   | Total |
+| -------- | ---------------------------------------- | ----- |
+| 300 GB   | 300 x $0.20                              | $60   |
+| 700 GB   | capped at one block                      | $100  |
+| 1,200 GB | one block + 200 x $0.20                  | $140  |
+| 1,700 GB | one block + the rest capped at one block | $200  |
+
+Each metric is one of two types:
+
+- **Total**, such as API calls: everything reported in the month is added up.
+- **Level**, such as storage: the month's daily average. Each day counts the highest amount reported, and a day with no report repeats the
+  day before. Holding 50 GB all month is 50 GB, not 1,500.
+
+Metered use is worked out by Puff for each calendar month and charged on the 2nd of the next, so late reports for the last day still count.
+It needs no accepting. It goes on the next invoice for monthly plans, and is invoiced straight away for yearly or cancelled ones. Use during
+a free trial is not charged.
 
 ## Accepted quantities and warnings
 
 Each tier has an **accepted quantity**, which is what Stripe bills. Only an owner or billing member (`org:billing:write`) can change it.
 They choose the first one at checkout, where it is filled in with the number of people on the access list, or the pool size.
 
-- **In use** is the unique users this month, or the pool size for floating apps.
+- **In use** is the unique users this month for `seat` tiers, the pool size for `floating` tiers, and one for a `usage` tier that is on the
+  access list.
 - When more are in use than accepted, everyone keeps their access and the tier is **under-licensed**. The bill does not change.
 - Accepting a higher number updates Stripe and is charged pro rata from that moment: on the next invoice for monthly prices, and straight
   away for yearly ones. Earlier use is not charged.
 - If Stripe refuses, the payment fails or Stripe cannot be reached, nothing is accepted and the page says so. The existing subscription is
   not affected.
 - A billing admin can lower the accepted number, but not below the number in use. Nothing lowers it automatically.
-- A tier first used after subscribing starts with nothing accepted. Metered prices need no accepting.
+- A tier first used after subscribing starts with nothing accepted. Metered charges need no accepting.
 
 ### Warnings
 
@@ -139,6 +182,9 @@ Seats this month      Used   Accepted   Per month
   Pro                 13     10         $300.00    3 over   [Accept 13 for $390.00]
 
   52 people have access.
+
+Metered so far this month
+  Storage             1,200 GB            $140.00
 ```
 
 - Before subscribing, the organisation builds its access list. **Subscribe** asks for a quantity for each tier, shows the cost, then opens
@@ -159,16 +205,23 @@ Seats this month      Used   Accepted   Per month
   Replaces `subscriptions.tier`.
 - `app_seat_usage`: organisation, app, person, month and tier. Kept for 400 days.
 - `seat_shortfalls`: subscription, tier, day, and the highest number over that day.
+- `app_tiers`: app, tier name, label, kind and default pool size. Replaces the `license:tiers:*` settings, `license:floating:max` and
+  `apps.app_licensing_mode`, which becomes a free or licensed flag.
+- `app_meters`: app, metric, label, unit, type, price per unit, block size and block price.
+- `usage_charges`: organisation, app, metric and month, with the quantity, amount and Stripe invoice item. One row per month, so nothing is
+  charged twice.
+- `billing_pricing` gains the price bands read from Stripe.
 - `app_pools`: organisation, app, tier and pool size. Replaces the `license:floating:max` setting on organisations.
 - `app_floating_sessions.tier`: which pool a session is using.
 - `license:tier` grants are no longer read or accepted.
 
-A tier or price cannot be removed while an access list or live subscription uses it. There is no migration: Puff is in alpha.
+A tier or price cannot be removed, and a tier's kind cannot change, while an access list or live subscription uses it. There is no
+migration: Puff is in alpha.
 
 ## Sign-in
 
 One access check replaces the current ones. It requires an active organisation, membership, an active or trialing subscription, and cover
-from the access list. The tier in the token is that person's tier. Floating apps then also need a free place in that tier's pool.
+from the access list. The tier in the token is that person's tier. `floating` tiers then also need a free place in that tier's pool.
 
 It runs on every authorisation path, on code exchange, and on refresh. This closes existing gaps:
 
@@ -180,7 +233,9 @@ After access is removed, an access token already issued works until it expires, 
 
 ## Billing changes
 
-- Checkout sends one line per tier in use, with no quantity for metered prices.
+- Checkout sends one line per tier in use.
+- Metered charges are sent to Stripe as invoice items with the amount already worked out. Stripe's own metering cannot cap at the next
+  block, so the Billing Meter sync and its setup steps are removed.
 - The endpoint that changes a subscription's tier is removed, because tiers are now set on the access list. This also removes a bug where
   the next webhook undid the change.
 - The webhook matches lines to tiers by Stripe price ID. A quantity changed in Stripe becomes the accepted quantity, because it is what is
@@ -194,9 +249,10 @@ After access is removed, an access token already issued works until it expires, 
 
 ## Testing
 
-- Unit tests for each grantee kind, overlapping entries, mixed tiers, unique users across a month end, a tier change mid-month, going
-  under-licensed (the bill is unchanged, who is warned, how often, and a failed email), accepting and lowering, a failed Stripe call,
-  resubscribing, late webhooks, and each role's permissions.
+- Unit tests for each grantee kind, overlapping entries, mixed tiers, unique users across a month end, a tier change mid-month, price bands,
+  every row of the metered table, levels with missing days, a charge retried after a failure, going under-licensed (the bill is unchanged,
+  who is warned, how often, and a failed email), accepting and lowering, a failed Stripe call, resubscribing, late webhooks, and each role's
+  permissions.
 - A test for each sign-in gap above, written to fail first.
 - An HTTP run against a local CockroachDB with Stripe faked. A real test-mode checkout, and accepting more seats on a mixed-tier
   subscription are manual steps before release.
