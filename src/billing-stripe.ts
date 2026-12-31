@@ -10,7 +10,14 @@
 // keeps the provider interface returning plain DTOs and makes a fake provider
 // trivial to write in tests.
 
-import type { BillingProvider, ProviderCheckoutSession, ProviderCustomer, ProviderSubscription, SubscriptionStatus } from "./billing.js"
+import type {
+  BillingProvider,
+  ProviderCheckoutSession,
+  ProviderCustomer,
+  ProviderPrice,
+  ProviderSubscription,
+  SubscriptionStatus,
+} from "./billing.js"
 
 const STRIPE_API_BASE = "https://api.stripe.com"
 // Pin the API version so response shapes are stable across Stripe upgrades.
@@ -123,6 +130,36 @@ export function mapStripeSubscription(raw: Record<string, unknown>): ProviderSub
     trial_end: unixToDate(raw.trial_end),
     cancel_at: unixToDate(raw.cancel_at),
     canceled_at: unixToDate(raw.canceled_at),
+  }
+}
+
+interface StripePrice {
+  active: boolean
+  currency: string
+  recurring: { interval: string; interval_count: number; usage_type: string } | null
+  tiers_mode?: "graduated" | "volume" | null
+  tiers?: { up_to: number | null; unit_amount_decimal: string | null; flat_amount_decimal: string | null }[]
+  transform_quantity?: unknown
+  unit_amount_decimal: string | null
+}
+
+function mapStripePrice(price: StripePrice): ProviderPrice {
+  const flat = price.unit_amount_decimal ? [{ up_to: null, unit_cents: price.unit_amount_decimal, flat_cents: "0" }] : []
+  return {
+    currency: price.currency,
+    interval: price.recurring?.interval ?? "",
+    interval_count: price.recurring?.interval_count ?? 0,
+    active: price.active,
+    metered: price.recurring?.usage_type === "metered",
+    tiers_mode: price.tiers_mode ?? null,
+    packaged: Boolean(price.transform_quantity),
+    bands: price.tiers_mode
+      ? (price.tiers ?? []).map((band) => ({
+          up_to: band.up_to,
+          unit_cents: band.unit_amount_decimal ?? "0",
+          flat_cents: band.flat_amount_decimal ?? "0",
+        }))
+      : flat,
   }
 }
 
@@ -283,6 +320,16 @@ export function createStripeProvider(env: Env): BillingProvider {
         return_url: input.returnUrl,
       })
       return { url: String(raw.url) }
+    },
+
+    async getPrice(priceId): Promise<ProviderPrice | null> {
+      try {
+        const raw = await stripeRequest(secret, "GET", `/v1/prices/${encodeURIComponent(priceId)}?expand[]=tiers`)
+        return mapStripePrice(raw as unknown as StripePrice)
+      } catch (error) {
+        if (error instanceof StripeError && error.status === 404) return null
+        throw error
+      }
     },
 
     async recordMeterEvent(input): Promise<void> {

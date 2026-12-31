@@ -14,7 +14,7 @@
 //     (`billing-webhook.ts`) is the layer that synchronises provider state
 //     back into these rows.
 
-import { LICENSE_TIERS_PREFIX } from "./apps.js"
+import { costOf, type PriceBand } from "./pricing.js"
 import { Rollback, runInTransaction } from "./utilities/transaction.js"
 
 export const SUBSCRIPTION_STATUSES = ["trialing", "active", "past_due", "canceled", "paused", "incomplete"] as const
@@ -38,6 +38,22 @@ export interface ProviderSubscription {
   trial_end: Date | null
   cancel_at: Date | null
   canceled_at: Date | null
+}
+
+/** A price as the provider holds it. */
+export interface ProviderPrice {
+  currency: string
+  /** Empty for a one-off price. */
+  interval: string
+  interval_count: number
+  active: boolean
+  /** Billed from usage reported to the provider, not from a quantity. */
+  metered: boolean
+  tiers_mode: "graduated" | "volume" | null
+  /** Charged per group of units, so a band price is not the price of one. */
+  packaged: boolean
+  /** Empty when the price has no fixed amount. */
+  bands: PriceBand[]
 }
 
 export interface ProviderCheckoutSession {
@@ -100,6 +116,9 @@ export interface BillingProvider {
    */
   createBillingPortalSession(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>
 
+  /** Reads a price, or null when the provider has no such price. */
+  getPrice(priceId: string): Promise<ProviderPrice | null>
+
   /**
    * Reports a usage total to the provider's metering API. `identifier` makes
    * the call idempotent so a retried rollup sync does not double-bill.
@@ -128,7 +147,7 @@ const SUBSCRIPTION_COLUMNS =
 const INVOICE_COLUMNS =
   "invoice_uuid, org_uuid, subscription_uuid, provider, provider_invoice_id, status, amount_cents, currency, period_start, period_end, due_at, paid_at, hosted_invoice_url, created_at"
 
-const PRICING_COLUMNS = "pricing_uuid, app_uuid, tier, price_cents, currency, billing_interval, provider_price_id"
+const PRICING_COLUMNS = "pricing_uuid, app_uuid, tier, price_cents, currency, billing_interval, provider_price_id, price_bands"
 
 // The error-only envelope variant, assignable to any `Envelope<T>`.
 type ErrorEnvelope = {
@@ -246,51 +265,61 @@ export async function hasLiveSubscriptionOnTier(dbClient: DbClient, app_uuid: st
   return rows.length > 0
 }
 
-export interface PricingInput {
-  tier: string
-  /** Minor units, e.g. 3000 for 30.00. */
-  price_cents: number
-  currency: string
-  billing_interval: string
-  provider_price_id: string
-}
-
-/** What is wrong with a price, as a message for the operator, or null when it is valid. */
-export function pricingProblem(input: PricingInput): string | null {
-  if (!Number.isSafeInteger(input.price_cents) || input.price_cents < 0) {
-    return "Enter the price in cents as a whole number, for example 3000."
+/** Why a provider price cannot be sold, as a message for the operator, or null when it can. */
+function priceProblem(price: ProviderPrice | null): string | null {
+  if (!price) return "Stripe has no price with that ID."
+  if (!price.active) return "That Stripe price is archived."
+  if (price.metered) return "That is a metered price. Set up metered charges on the app instead."
+  if (!price.interval) return "That is a one-off price. Use a recurring one."
+  if ((price.interval !== "month" && price.interval !== "year") || price.interval_count !== 1) {
+    return "The price must be billed every month or every year."
   }
-  if (!/^[a-z]{3}$/.test(input.currency)) return "Currency must be a three-letter lowercase code, for example usd."
-  if (input.billing_interval !== "month" && input.billing_interval !== "year") return "The billing interval must be month or year."
-  if (!/^price_\w+$/.test(input.provider_price_id)) return "The Stripe price ID must start with price_."
+  if (price.tiers_mode === "volume") return "That price uses volume bands. Use graduated bands, where each band has its own rate."
+  if (price.packaged) return "That price is charged per package of units. Use a price per unit."
+  if (price.bands.length === 0) return "That price has no fixed amount."
   return null
 }
 
 /**
- * Creates or replaces the price of a tier the app declares. Applies to new
- * checkouts and tier changes; existing subscriptions keep their provider price.
+ * Creates or replaces the price of one of the app's tiers. Everything but the
+ * ID is read from the provider, so what Puff shows is what is charged. Applies
+ * to new checkouts; existing subscriptions keep their provider price.
  */
-export async function setPricing(dbClient: DbClient, app_uuid: string, input: PricingInput): Promise<Envelope> {
-  const invalid = pricingProblem(input)
-  if (invalid) return { success: false, message: invalid, status: 400 }
+export async function setPricing(
+  dbClient: DbClient,
+  provider: BillingProvider,
+  app_uuid: string,
+  input: { tier: string; provider_price_id: string }
+): Promise<Envelope> {
+  if (!/^price_\w+$/.test(input.provider_price_id)) {
+    return { success: false, message: "The Stripe price ID must start with price_.", status: 400 }
+  }
+  let price: ProviderPrice | null
+  try {
+    price = await provider.getPrice(input.provider_price_id)
+  } catch (error) {
+    return providerError("setPricing", error)
+  }
+  const problem = priceProblem(price)
+  if (!price || problem) return { success: false, message: problem ?? "Unknown price.", status: 400 }
+  const { currency, interval, bands } = price
   try {
     return await runInTransaction(dbClient, async (): Promise<Envelope> => {
-      const declared = await dbClient.query(
-        "SELECT 1 FROM app_key_values WHERE app_uuid = $1 AND owner_app_uuid = $1 AND kv_key = $2 LIMIT 1",
-        [app_uuid, `${LICENSE_TIERS_PREFIX}${input.tier}`]
-      )
+      const declared = await dbClient.query("SELECT 1 FROM app_tiers WHERE app_uuid = $1 AND tier = $2 LIMIT 1", [app_uuid, input.tier])
       if (declared.rows.length === 0) {
-        throw new Rollback<Envelope>({ success: false, message: "Choose a tier this app declares.", status: 400 })
+        throw new Rollback<Envelope>({ success: false, message: "Choose one of this app's tiers.", status: 400 })
       }
       await dbClient.query(
         `INSERT INTO billing_pricing (${PRICING_COLUMNS})
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (app_uuid, tier) DO UPDATE SET
            price_cents = excluded.price_cents,
            currency = excluded.currency,
            billing_interval = excluded.billing_interval,
-           provider_price_id = excluded.provider_price_id`,
-        [crypto.randomUUID(), app_uuid, input.tier, input.price_cents, input.currency, input.billing_interval, input.provider_price_id]
+           provider_price_id = excluded.provider_price_id,
+           price_bands = excluded.price_bands`,
+        // price_cents is the price of one unit, used to put tiers in order.
+        [crypto.randomUUID(), app_uuid, input.tier, costOf(bands, 1), currency, interval, input.provider_price_id, JSON.stringify(bands)]
       )
       return { success: true, status: 200 }
     })

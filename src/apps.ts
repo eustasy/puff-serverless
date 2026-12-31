@@ -33,7 +33,6 @@ export function isAppLicensingMode(value: unknown): value is AppLicensingMode {
  */
 export const LICENSE_TIER_KEY = "license:tier"
 export const LICENSE_FLOATING_MAX_KEY = "license:floating:max"
-export const LICENSE_TIERS_PREFIX = "license:tiers:"
 export const LICENSE_PERMS_PREFIX = "license:perms:"
 export const PERM_PREFIX = "perm:"
 
@@ -215,55 +214,6 @@ function dbError(label: string, message: string, error: unknown): { error: true;
 }
 
 /**
- * Shared body of {@link listAppTiers} and {@link listAppPermissions}: reads the
- * `app_key_values` rows an app declares for itself (subject = owner = app) whose
- * key starts with `prefix`, returning each as `{ name, label }` where `name` is
- * the key suffix after the prefix and `label` is the stored value.
- */
-async function listAppLicenseEntries(
-  dbClient: DbClient,
-  app_uuid: string,
-  prefix: string,
-  errorLabel: string,
-  errorMessage: string
-): Promise<Envelope<{ entries: { name: string; label: string }[] }>> {
-  try {
-    const { rows } = await dbClient.query(
-      `SELECT kv_key, kv_value FROM app_key_values WHERE app_uuid = $1 AND owner_app_uuid = $1 AND kv_key LIKE $2 ESCAPE '\\' ORDER BY kv_key ASC`,
-      [app_uuid, `${prefix}%`]
-    )
-    const entries = rows.map((row) => ({
-      name: row.kv_key.slice(prefix.length),
-      label: row.kv_value,
-    }))
-    return { success: true, entries, status: 200 }
-  } catch (error) {
-    console.error(`Error in ${errorLabel}:`, error)
-    return {
-      error: true,
-      message: errorMessage,
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
-  }
-}
-
-/**
- * Reads the tiers an app declares for itself. Tiers live in `app_key_values`
- * with the app as both subject and owner, under the `license:tiers:<name>` key
- * convention — the key suffix is the tier identifier (the value users get
- * granted in `license:tier`), the value is the human-readable label or
- * description. Returns an empty list when the app has not declared any.
- */
-export async function listAppTiers(dbClient: DbClient, app_uuid: string): Promise<Envelope<{ tiers: { name: string; label: string }[] }>> {
-  const result = await listAppLicenseEntries(dbClient, app_uuid, LICENSE_TIERS_PREFIX, "listAppTiers", "Could not list app tiers.")
-  if (result.success) {
-    return { success: true, tiers: result.entries, status: 200 }
-  }
-  return result
-}
-
-/**
  * Reads the permission keys an app declares for itself. Apps may publish the
  * full set of `perm:*` keys they recognise so an operator UI can offer them as
  * a checklist when an org grants entitlements. Stored in `app_key_values`
@@ -274,15 +224,14 @@ export async function listAppPermissions(
   dbClient: DbClient,
   app_uuid: string
 ): Promise<Envelope<{ perms: { name: string; label: string }[] }>> {
-  const result = await listAppLicenseEntries(
-    dbClient,
-    app_uuid,
-    LICENSE_PERMS_PREFIX,
-    "listAppPermissions",
-    "Could not list app permissions."
-  )
-  if (result.success) {
-    return { success: true, perms: result.entries, status: 200 }
+  try {
+    const { rows } = await dbClient.query(
+      `SELECT kv_key, kv_value FROM app_key_values WHERE app_uuid = $1 AND owner_app_uuid = $1 AND kv_key LIKE $2 ESCAPE '\\' ORDER BY kv_key ASC`,
+      [app_uuid, `${LICENSE_PERMS_PREFIX}%`]
+    )
+    const perms = rows.map((row) => ({ name: row.kv_key.slice(LICENSE_PERMS_PREFIX.length), label: row.kv_value }))
+    return { success: true, perms, status: 200 }
+  } catch (error) {
+    return dbError("listAppPermissions", "Could not list app permissions.", error)
   }
-  return result
 }

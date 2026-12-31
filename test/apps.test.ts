@@ -3,7 +3,6 @@ import {
   createApp,
   isAppLicensingMode,
   listApps,
-  listAppTiers,
   readApp,
   readAppByClientId,
   readAppForOperator,
@@ -141,33 +140,6 @@ describe("listApps", () => {
     const db = new FakeDb()
     db.on(/FROM apps/, pgError("08006"))
     expect((await listApps(db.client)).status).toBe(500)
-  })
-})
-
-describe("listAppTiers", () => {
-  it("maps the license:tiers: keys to { name, label } entries", async () => {
-    const db = new FakeDb()
-    db.on(/FROM app_key_values/, {
-      rows: [
-        { kv_key: "license:tiers:pro", kv_value: "Pro plan" },
-        { kv_key: "license:tiers:free", kv_value: "Free plan" },
-      ],
-    })
-    const result = await listAppTiers(db.client, "a-1")
-    expect(result).toEqual({
-      success: true,
-      tiers: [
-        { name: "pro", label: "Pro plan" },
-        { name: "free", label: "Free plan" },
-      ],
-      status: 200,
-    })
-  })
-
-  it("propagates a DB error from the shared helper", async () => {
-    const db = new FakeDb()
-    db.on(/FROM app_key_values/, pgError("08006"))
-    expect((await listAppTiers(db.client, "a-1")).status).toBe(500)
   })
 })
 

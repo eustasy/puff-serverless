@@ -1,9 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
 import { fakeContext, type FakeContext } from "../helpers/fake-context.js"
 import { FakeDb } from "../helpers/fake-db.js"
+import { fakeEnv } from "../helpers/fake-env.js"
 
-const mocks = vi.hoisted(() => ({ emitFromContext: vi.fn() }))
+const mocks = vi.hoisted(() => ({ emitFromContext: vi.fn(), getPrice: vi.fn() }))
 vi.mock("../../src/hooks/dispatch.js", () => ({ emitFromContext: mocks.emitFromContext }))
+vi.mock("../../src/billing-stripe.js", () => ({
+  createStripeProvider: (env: Env) => {
+    if (!env.STRIPE_SECRET_KEY) throw new Error("not configured")
+    return { getPrice: mocks.getPrice }
+  },
+}))
 
 const { policyFor } = await import("../../functions/api/_middleware.js")
 const list = await import("../../functions/api/admin/apps/list.js")
@@ -47,8 +54,9 @@ const secret = (over: Partial<AppSecretRow> = {}): AppSecretRow => ({
 
 type AnyHandler = (context: never) => Response | Promise<Response>
 
-const run = async (handler: unknown, db: FakeDb, form?: Record<string, string>) => {
+const run = async (handler: unknown, db: FakeDb, form?: Record<string, string>, env: Env = fakeEnv({ STRIPE_SECRET_KEY: "sk_test" })) => {
   const context: FakeContext = fakeContext({
+    env,
     data: { dbClient: db.client, user_uuid: "op1" },
     params: { app_uuid: "a1" },
     request: new Request("https://puff.example/x", form ? { method: "POST", body: new URLSearchParams(form) } : {}),
@@ -57,20 +65,27 @@ const run = async (handler: unknown, db: FakeDb, form?: Record<string, string>) 
   return { response, status: response.status, body: await response.text() }
 }
 
-const price = { tier: "pro", price_cents: "3000", currency: "usd", billing_interval: "month", provider_price_id: "price_1" }
-const tierRows =
-  (label = "Pro") =>
-  (values: unknown[]) => ({
-    rows: values[1] === "license:tiers:%" ? [{ kv_key: "license:tiers:pro", kv_value: label }] : [],
-  })
+const bands = [{ up_to: null, unit_cents: "3000", flat_cents: "0" }]
+const price = {
+  tier: "pro",
+  price_cents: "3000",
+  currency: "usd",
+  billing_interval: "month",
+  provider_price_id: "price_1",
+  price_bands: bands,
+}
+const priceForm = { tier: "pro", provider_price_id: "price_1" }
+const tierForm = { kind: "tier", name: "pro", value: "Pro", tier_kind: "seat", default_pool: "" }
+const tierRow = { app_uuid: "a1", tier: "pro", label: "Pro", kind: "seat", default_pool: null }
 
 const appDb = (row: AppRow = app) =>
   new FakeDb()
-    .on(/kv_key LIKE/, tierRows())
+    .on(/SELECT kind FROM app_tiers/, { rows: [] })
+    .on(/FROM app_tiers/, { rows: [tierRow], rowCount: 1 })
+    .on(/kv_key LIKE/, { rows: [] })
     .on(/SELECT 1 FROM app_key_values/, { rows: [{}] })
-    .on(/SELECT kv_value FROM app_key_values/, { rows: [] })
-    .on(/SELECT 1 FROM (billing_pricing|subscriptions)/, { rows: [] })
-    .on(/FROM billing_pricing\s+WHERE app_uuid = \$1 ORDER BY/, { rows: [{ ...price, price_cents: "3000" }] })
+    .on(/SELECT 1 FROM (billing_pricing|subscriptions|subscription_items|app_assignments)/, { rows: [] })
+    .on(/FROM billing_pricing\s+WHERE app_uuid = \$1 ORDER BY/, { rows: [price] })
     .on(/DELETE FROM (app_key_values|billing_pricing)/, { rowCount: 1 })
     .on(/FROM apps/, { rows: [row] })
     .on(/UPDATE apps/, { rowCount: 1 })
@@ -86,6 +101,16 @@ const plaintextIn = (body: string) => body.match(/<code class="app-secret">([A-Z
 // Braces matter: Vitest calls whatever beforeEach returns as a cleanup, and a mock is callable.
 beforeEach(() => {
   mocks.emitFromContext.mockReset().mockResolvedValue(undefined)
+  mocks.getPrice.mockReset().mockResolvedValue({
+    currency: "usd",
+    interval: "month",
+    interval_count: 1,
+    active: true,
+    metered: false,
+    tiers_mode: null,
+    packaged: false,
+    bands,
+  })
 })
 
 describe("route policy", () => {
@@ -155,10 +180,10 @@ const APP_ENDPOINTS: [string, unknown, Record<string, string> | undefined][] = [
   ["secrets/expire", secretsExpire.onRequestPost, { app_secret_uuid: "s1" }],
   ["secrets/revoke", secretsRevoke.onRequestPost, { app_secret_uuid: "s1" }],
   ["licensing/read", licensingRead.onRequestGet, undefined],
-  ["licensing/set", licensingSet.onRequestPost, { kind: "tier", name: "pro", value: "Pro" }],
+  ["licensing/set", licensingSet.onRequestPost, tierForm],
   ["licensing/remove", licensingRemove.onRequestPost, { kind: "tier", name: "pro" }],
   ["pricing/list", pricingList.onRequestGet, undefined],
-  ["pricing/set", pricingSet.onRequestPost, price],
+  ["pricing/set", pricingSet.onRequestPost, priceForm],
   ["pricing/remove", pricingRemove.onRequestPost, { tier: "pro" }],
 ]
 
@@ -288,34 +313,47 @@ describe("secrets", () => {
 })
 
 describe("licensing", () => {
-  it("offers the pool size only for floating apps", async () => {
-    expect((await run(licensingRead.onRequestGet, appDb({ ...app, app_licensing_mode: "seat" }))).body).not.toContain('value="pool"')
-    expect((await run(licensingRead.onRequestGet, appDb({ ...app, app_licensing_mode: "floating" }))).body).toContain('value="pool"')
-  })
-
-  it("escapes labels", async () => {
+  it("shows each tier with its kind and pool, and escapes labels", async () => {
+    const rows = [
+      { ...tierRow, label: '"><script>' },
+      { ...tierRow, tier: "pro-floating", kind: "floating", default_pool: 5 },
+    ]
     const db = new FakeDb()
       .on(/FROM apps/, { rows: [app] })
-      .on(/kv_key LIKE/, tierRows('"><script>'))
-      .on(/SELECT kv_value/, { rows: [] })
+      .on(/FROM app_tiers/, { rows })
+      .on(/kv_key LIKE/, { rows: [{ kv_key: "license:perms:read", kv_value: "Read" }] })
     const { body } = await run(licensingRead.onRequestGet, db)
     expect(body).toContain("&lt;script&gt;")
     expect(body).not.toContain("<script>")
+    expect(body).toContain("Named seats")
+    expect(body).toContain("Floating, 5 to start")
+    expect(body).toContain("<code>read</code>")
   })
 
   it.each([licensingSet.onRequestPost, licensingRemove.onRequestPost])("rejects an unknown kind without querying", async (handler) => {
     const db = new FakeDb()
-    expect((await run(handler, db, { kind: "role", name: "pro", value: "Pro" })).status).toBe(400)
+    expect((await run(handler, db, { ...tierForm, kind: "role" })).status).toBe(400)
     expect(db.calls).toEqual([])
   })
 
+  it.each([{ tier_kind: "none" }, { tier_kind: "floating", default_pool: "" }, { default_pool: "x" }])(
+    "rejects a tier with %j",
+    async (bad) => {
+      expect((await run(licensingSet.onRequestPost, appDb(), { ...tierForm, ...bad })).status).toBe(400)
+      expect(mocks.emitFromContext).not.toHaveBeenCalled()
+    }
+  )
+
   it.each([
-    [licensingSet.onRequestPost, "app.licensing.set"],
-    [licensingRemove.onRequestPost, "app.licensing.removed"],
-  ])("saves, audits and refreshes", async (handler, event_type) => {
-    const { response } = await run(handler, appDb(), { kind: "tier", name: "pro", value: "Pro" })
+    [licensingSet.onRequestPost, "app.licensing.set", tierForm],
+    [licensingRemove.onRequestPost, "app.licensing.removed", tierForm],
+    [licensingSet.onRequestPost, "app.licensing.set", { kind: "perm", name: "read", value: "Read" }],
+    [licensingRemove.onRequestPost, "app.licensing.removed", { kind: "perm", name: "read" }],
+  ])("saves, audits and refreshes", async (handler, event_type, form) => {
+    const { response } = await run(handler, appDb(), form)
     expect(response.headers.get("HX-Trigger")).toBe("appLicensingChanged")
-    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_type, event_metadata: { kind: "tier", name: "pro" } })
+    const event_metadata = { kind: form.kind, name: form.name }
+    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_type, event_metadata })
   })
 
   it("passes a refusal through", async () => {
@@ -328,9 +366,9 @@ describe("licensing", () => {
 })
 
 describe("pricing", () => {
-  it("shows prices in major units and says existing subscriptions are unaffected", async () => {
+  it("shows prices read from Stripe and says existing subscriptions are unaffected", async () => {
     const { body } = await run(pricingList.onRequestGet, appDb())
-    expect(body).toContain("30.00 usd / month")
+    expect(body).toContain("$30.00 each")
     expect(body).toContain("Existing subscriptions keep their current Stripe price.")
     expect(body).toContain('<option value="pro">')
   })
@@ -338,26 +376,29 @@ describe("pricing", () => {
   it("asks for a tier first when none is declared", async () => {
     const db = new FakeDb()
       .on(/FROM apps/, { rows: [app] })
-      .on(/kv_key LIKE/, { rows: [] })
+      .on(/FROM app_tiers/, { rows: [] })
       .on(/FROM billing_pricing/, { rows: [] })
     const { body } = await run(pricingList.onRequestGet, db)
     expect(body).toContain("Add a tier before setting a price.")
     expect(body).not.toContain("<form")
   })
 
-  it("rejects a price that is not whole cents without querying", async () => {
-    const db = new FakeDb()
-    const { status, body } = await run(pricingSet.onRequestPost, db, { ...price, price_cents: "30.00" })
-    expect(status).toBe(400)
-    expect(body).toContain("Enter the price in cents as a whole number, for example 3000.")
-    expect(db.calls).toEqual([])
+  it("rejects a price ID that is not one without asking Stripe", async () => {
+    expect((await run(pricingSet.onRequestPost, appDb(), { ...priceForm, provider_price_id: "30.00" })).status).toBe(400)
+    expect(mocks.getPrice).not.toHaveBeenCalled()
+  })
+
+  it("says when Stripe is not configured", async () => {
+    const { status, body } = await run(pricingSet.onRequestPost, appDb(), priceForm, fakeEnv())
+    expect(status).toBe(500)
+    expect(body).toContain("Billing is not configured.")
   })
 
   it.each([
     [pricingSet.onRequestPost, "app.pricing.set"],
     [pricingRemove.onRequestPost, "app.pricing.removed"],
   ])("saves, audits and refreshes", async (handler, event_type) => {
-    const { response } = await run(handler, appDb(), price)
+    const { response } = await run(handler, appDb(), priceForm)
     expect(response.headers.get("HX-Trigger")).toBe("appPricingChanged")
     expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_type, event_metadata: { tier: "pro" } })
   })

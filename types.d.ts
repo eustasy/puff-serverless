@@ -230,6 +230,15 @@ declare global {
     app_created_at: Date
   }
 
+  // `default_pool` is set only for floating tiers.
+  interface AppTierRow {
+    app_uuid: string
+    tier: string
+    label: string
+    kind: "seat" | "floating" | "usage"
+    default_pool: number | null
+  }
+
   // `secret_value` is deliberately absent: only src/app-secrets.ts reads it.
   interface AppSecretRow {
     app_secret_uuid: string
@@ -353,6 +362,8 @@ declare global {
     currency: string
     billing_interval: "month" | "year"
     provider_price_id: string
+    // Read from the provider, never typed in. See src/pricing.ts.
+    price_bands: { up_to: number | null; unit_cents: string; flat_cents: string }[]
   }
 
   interface UsageEventRow {

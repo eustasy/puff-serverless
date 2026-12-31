@@ -107,6 +107,54 @@ describe("createStripeProvider", () => {
 })
 
 describe("provider REST methods (fetch)", () => {
+  it("reads a flat price with its exact decimal amount", async () => {
+    const recurring = { interval: "month", interval_count: 1, usage_type: "licensed" }
+    const calls = stubStripe([
+      { json: { active: true, currency: "usd", recurring, billing_scheme: "per_unit", unit_amount_decimal: "0.25" } },
+    ])
+    expect(await createStripeProvider(STRIPE_ENV).getPrice("price_1")).toEqual({
+      currency: "usd",
+      interval: "month",
+      interval_count: 1,
+      active: true,
+      metered: false,
+      tiers_mode: null,
+      packaged: false,
+      bands: [{ up_to: null, unit_cents: "0.25", flat_cents: "0" }],
+    })
+    expect(calls[0].url).toBe("https://api.stripe.com/v1/prices/price_1?expand[]=tiers")
+  })
+
+  it("reads price bands", async () => {
+    const tiers = [
+      { up_to: 10, unit_amount_decimal: "1000", flat_amount_decimal: null },
+      { up_to: null, unit_amount_decimal: null, flat_amount_decimal: "500" },
+    ]
+    stubStripe([{ json: { active: true, currency: "usd", recurring: { usage_type: "metered" }, tiers_mode: "graduated", tiers } }])
+    expect(await createStripeProvider(STRIPE_ENV).getPrice("price_1")).toMatchObject({
+      metered: true,
+      tiers_mode: "graduated",
+      bands: [
+        { up_to: 10, unit_cents: "1000", flat_cents: "0" },
+        { up_to: null, unit_cents: "0", flat_cents: "500" },
+      ],
+    })
+  })
+
+  it("reports no bands or interval for a one-off, customer-chosen or packaged price", async () => {
+    stubStripe([
+      { json: { active: true, currency: "usd", recurring: null, unit_amount_decimal: null, transform_quantity: { divide_by: 5 } } },
+    ])
+    expect(await createStripeProvider(STRIPE_ENV).getPrice("price_1")).toMatchObject({ interval: "", bands: [], packaged: true })
+  })
+
+  it("returns null for an unknown price and throws other errors", async () => {
+    stubStripe([{ ok: false, status: 404, json: { error: { message: "No such price" } } }])
+    expect(await createStripeProvider(STRIPE_ENV).getPrice("price_x")).toBeNull()
+    stubStripe([{ ok: false, status: 401, json: {} }])
+    await expect(createStripeProvider(STRIPE_ENV).getPrice("price_x")).rejects.toThrow()
+  })
+
   it("creates a customer, sending auth + idempotency headers and the form body", async () => {
     const calls = stubStripe([{ json: { id: "cus_1" } }])
     const provider = createStripeProvider(STRIPE_ENV)

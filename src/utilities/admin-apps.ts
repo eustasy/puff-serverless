@@ -3,6 +3,7 @@
 // HTML fragments more than one of them renders.
 
 import { type AppDetails, LICENSING_MODES, isAppLicensingMode, readAppForOperator } from "../apps.js"
+import type { TierKind } from "../app-tiers.js"
 import { emitFromContext } from "../hooks/dispatch.js"
 import type { EventType } from "../hooks/events.js"
 import type { EmitContext } from "../hooks/types.js"
@@ -12,6 +13,9 @@ import { htmlResponse, resultNegative } from "./responses.js"
 import { validateDisplayName } from "./validation.js"
 
 const MAX_APP_NAME_LENGTH = 100
+
+/** How each kind of tier is described to people. */
+export const TIER_KIND_LABELS: Record<TierKind, string> = { seat: "Named seats", floating: "Floating", usage: "Fixed price" }
 
 /** Reads the form body, or returns the 400 fragment to send back. */
 export async function readForm(request: Request): Promise<FormData | Response> {

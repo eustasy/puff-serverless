@@ -17,6 +17,7 @@ import {
   startSubscriptionCheckout,
   updateSubscription,
   type BillingProvider,
+  type ProviderPrice,
   type ProviderSubscription,
   removePricing,
   setPricing,
@@ -47,6 +48,7 @@ const pricingRow: BillingPricingRow = {
   currency: "usd",
   billing_interval: "month",
   provider_price_id: "price_1",
+  price_bands: [{ up_to: null, unit_cents: "1000", flat_cents: "0" }],
 }
 
 const subRow: SubscriptionRow = {
@@ -65,6 +67,17 @@ const subRow: SubscriptionRow = {
   created_at: new Date("2026-05-01T00:00:00Z"),
 }
 
+const providerPrice: ProviderPrice = {
+  currency: "usd",
+  interval: "month",
+  interval_count: 1,
+  active: true,
+  metered: false,
+  tiers_mode: null,
+  packaged: false,
+  bands: [{ up_to: null, unit_cents: "3000", flat_cents: "0" }],
+}
+
 function fakeProvider(over: Partial<BillingProvider> = {}): BillingProvider {
   return {
     name: "stripe",
@@ -80,6 +93,7 @@ function fakeProvider(over: Partial<BillingProvider> = {}): BillingProvider {
       url: "https://portal.example/p_1",
     })),
     updateCustomer: vi.fn(async () => {}),
+    getPrice: vi.fn(async () => providerPrice),
     recordMeterEvent: vi.fn(async () => {}),
     verifyWebhookSignature: vi.fn(async () => true),
     ...over,
@@ -857,42 +871,59 @@ describe("openBillingPortal (error paths)", () => {
 })
 
 describe("setPricing", () => {
-  const input = { tier: "pro", price_cents: 3000, currency: "usd", billing_interval: "month", provider_price_id: "price_1" }
-  const dbWith = (tiers: unknown[]) =>
-    new FakeDb().on(/FROM app_key_values/, { rows: tiers }).on(/INSERT INTO billing_pricing/, { rowCount: 1 })
+  const input = { tier: "pro", provider_price_id: "price_1" }
+  const dbWith = (tiers: unknown[]) => new FakeDb().on(/FROM app_tiers/, { rows: tiers }).on(/INSERT INTO billing_pricing/, { rowCount: 1 })
+  const priced = (over: Partial<ProviderPrice>) => fakeProvider({ getPrice: vi.fn(async () => ({ ...providerPrice, ...over })) })
+  const bands = [
+    { up_to: 10, unit_cents: "1000", flat_cents: "0" },
+    { up_to: null, unit_cents: "900", flat_cents: "0" },
+  ]
 
-  it("upserts the price for a declared tier", async () => {
+  it("stores the currency, interval and bands read from the provider", async () => {
     const db = dbWith([{}])
-    expect((await setPricing(db.client, "a1", input)).status).toBe(200)
-    const declared = db.calls.find((call) => /app_key_values/.test(call.text))!
-    expect(declared.values).toEqual(["a1", "license:tiers:pro"])
+    const provider = priced({ currency: "gbp", interval: "year", tiers_mode: "graduated", bands })
+    expect((await setPricing(db.client, provider, "a1", input)).status).toBe(200)
+    expect(db.calls.find((call) => /app_tiers/.test(call.text))!.values).toEqual(["a1", "pro"])
     const insert = db.calls.find((call) => /INSERT/.test(call.text))!
     expect(insert.text).toMatch(/ON CONFLICT \(app_uuid, tier\)/)
-    expect(insert.values.slice(1)).toEqual(["a1", "pro", 3000, "usd", "month", "price_1"])
+    expect(insert.values.slice(1)).toEqual(["a1", "pro", 1000, "gbp", "year", "price_1", JSON.stringify(bands)])
   })
 
-  it("rejects a tier the app has not declared", async () => {
+  it("rejects a tier the app does not have", async () => {
     const db = dbWith([])
-    expect((await setPricing(db.client, "a1", input)).status).toBe(400)
+    expect((await setPricing(db.client, fakeProvider(), "a1", input)).status).toBe(400)
     expect(db.calls.some((call) => /INSERT/.test(call.text))).toBe(false)
   })
 
-  it.each([
-    { price_cents: -1 },
-    { price_cents: 1.5 },
-    { currency: "USD" },
-    { currency: "us" },
-    { billing_interval: "week" },
-    { provider_price_id: "prod_1" },
-  ])("rejects %j without querying", async (bad) => {
+  it.each<[Partial<ProviderPrice>, RegExp]>([
+    [{ tiers_mode: "volume" }, /volume/],
+    [{ metered: true }, /metered/],
+    [{ active: false }, /archived/],
+    [{ interval: "" }, /one-off/],
+    [{ interval_count: 2 }, /every month or every year/],
+    [{ interval: "week" }, /every month or every year/],
+    [{ packaged: true }, /package/],
+    [{ bands: [] }, /fixed amount/],
+  ])("refuses a price with %j", async (over, message) => {
     const db = new FakeDb()
-    expect((await setPricing(db.client, "a1", { ...input, ...bad })).status).toBe(400)
+    const result = await setPricing(db.client, priced(over), "a1", input)
+    expect(result).toMatchObject({ success: false, status: 400, message: expect.stringMatching(message) })
     expect(db.calls).toEqual([])
   })
 
-  it("maps a DB error to 500", async () => {
-    const db = new FakeDb().on(/FROM app_key_values/, pgError("08006"))
-    expect((await setPricing(db.client, "a1", input)).status).toBe(500)
+  it("refuses a malformed or unknown price ID", async () => {
+    const db = new FakeDb()
+    const provider = fakeProvider({ getPrice: vi.fn(async () => null) })
+    expect((await setPricing(db.client, provider, "a1", { ...input, provider_price_id: "prod_1" })).status).toBe(400)
+    expect(provider.getPrice).not.toHaveBeenCalled()
+    expect((await setPricing(db.client, provider, "a1", input)).status).toBe(400)
+    expect(db.calls).toEqual([])
+  })
+
+  it("maps a provider error to 502 and a DB error to 500", async () => {
+    expect((await setPricing(new FakeDb().client, fakeProvider({ getPrice: throwing() }), "a1", input)).status).toBe(502)
+    const db = new FakeDb().on(/FROM app_tiers/, pgError("08006"))
+    expect((await setPricing(db.client, fakeProvider(), "a1", input)).status).toBe(500)
   })
 })
 
