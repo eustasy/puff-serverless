@@ -10,7 +10,6 @@ Operators can take an app from nothing to fully usable in the browser: registrat
 
 - No SQL needed to register, configure, price, disable or re-enable an app.
 - Secrets can overlap, so an app can switch to a new one before the old one stops working.
-- Existing apps keep working through the migration with their current credentials.
 - Every change is audited.
 
 ### Non-goals
@@ -21,7 +20,7 @@ Operators can take an app from nothing to fully usable in the browser: registrat
 - App self-registration, org-owned apps and public (secretless) clients.
 - The Phase 11 redesign. These pages use the existing styles.
 
-**It has failed if** a plaintext secret can be seen twice, is logged or reaches the audit log; if deploying it breaks an existing app's login; or if a non-operator can read or change anything.
+**It has failed if** a plaintext secret can be seen twice, is logged or reaches the audit log; or if a non-operator can read or change anything.
 
 ## Approaches
 
@@ -50,15 +49,7 @@ A was picked because it isolates user credentials and matches the one-table-per-
 
 `sql/schedules.sql` gains a TTL rule removing rows 30 days after they expire.
 
-### Migration
-
-1. Create `app_secrets` and apply its TTL rule.
-2. Copy each `apps.client_secret` into it, named `Original`, algorithm `SHA-384`, no expiry. The copy must be safe to re-run.
-3. Drop `NOT NULL` on `apps.client_secret`, so the new code can insert apps without it.
-4. Deploy.
-5. Once logins are confirmed, drop `apps.client_secret`. Until then, rolling back the Worker still works for existing apps and their original secrets.
-
-The SQL goes in `docs/Deployment.md`. The operator runs it; the implementation does not touch the production database.
+There is no data migration: Puff is in alpha, so an existing database is rebuilt from `sql/`.
 
 ## Backend
 
@@ -132,7 +123,7 @@ Server-rendered shells with HTMX sections, like the organisation pages. The shel
   Details      name · client ID (fixed) · redirect URIs · mode · trial   [Save]
   Secrets                                      [Add secret]
     2026-12    last used 2 min ago    active          [Expire in 7 days] [Revoke]
-    Original   last used 3 days ago   expires in 7d   [Revoke]
+    2026-01    last used 3 days ago   expires in 7d   [Revoke]
   Licensing    tiers · permissions · default pool size (floating only)
   Pricing      pro   30.00 usd / month   price_abc                       [Remove]
   Disable app                                  [Disable]
@@ -145,7 +136,7 @@ A new secret appears once with "Copy this now. You won't be able to see it again
 - Unit tests for each new `src/` function and endpoint, following the `FakeDb` pattern.
 - Specific cases: either of two live secrets verifies; expired and revoked ones do not; a stored algorithm other than the preferred one verifies; secret values never appear in list output or audit metadata; non-operators get 403.
 - `docs/Operations.md`: replace the SQL registration steps, whose hashing instructions are wrong, and add rotation.
-- `docs/Deployment.md`: migration, import order, and pricing through the UI. Correct the claim that `billing_interval` is free-form; the schema allows only `month` and `year`.
+- `docs/Deployment.md`: import order, and pricing through the UI. Correct the claim that `billing_interval` is free-form; the schema allows only `month` and `year`.
 - Update `CLAUDE.md`'s import order, `docs/Architecture.md`, `docs/Hierarchy.md`, the scoped instructions, and the parity plan's checkbox.
 
 ## Left to the builder

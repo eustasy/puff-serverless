@@ -16,7 +16,6 @@ Shipping Puff to production. Every step is intended to be runnable as-is — sub
 - [8. Attach a custom domain](#8-attach-a-custom-domain)
 - [Post-deploy checklist](#post-deploy-checklist)
 - [Re-deploys](#re-deploys)
-  - [Moving client secrets to `app_secrets`](#moving-client-secrets-to-app_secrets)
 - [Rolling back](#rolling-back)
 
 ## Prerequisites
@@ -317,46 +316,6 @@ npm run deploy
 Schema changes need a separate import step against the live database (CockroachDB online schema changes are non-blocking, but plan additions of NOT NULL columns carefully — see CockroachDB's online-schema-change docs). The `sql/` directory is the source of truth; diff against what's currently deployed and apply the new statements with the SQL client.
 
 For variable changes, edit `wrangler.jsonc` and re-deploy. For secret changes, run `wrangler secret put` again and the next request picks up the new value (no redeploy needed).
-
-### Moving client secrets to `app_secrets`
-
-Client secrets used to be a single hash on `apps.client_secret`. They now live in `app_secrets`, so an app can hold several at once. A database created before this change needs migrating; a new one does not. Existing credentials keep working throughout.
-
-1. Create the table and its cleanup rule:
-
-   ```sh
-   $PSQL < sql/app_secrets.sql
-   $PSQL < sql/schedules.sql
-   ```
-
-2. Copy the existing secrets, **before** deploying:
-
-   ```sql
-   INSERT INTO app_secrets (app_secret_uuid, app_uuid, secret_name, secret_value, secret_algo)
-   SELECT gen_random_uuid()::STRING, a.app_uuid, 'Original', a.client_secret, 'SHA-384'
-   FROM apps AS a
-   WHERE a.client_secret IS NOT NULL
-     AND NOT EXISTS (SELECT 1 FROM app_secrets AS s WHERE s.app_uuid = a.app_uuid);
-
-   ALTER TABLE apps ALTER COLUMN client_secret DROP NOT NULL;
-   ```
-
-   Do not run the copy again after deploying: it could restore a secret that has since been revoked.
-
-3. Deploy, then confirm that people can sign in to an existing app. Its **Original** secret on `/admin/apps` should show a recent last-used time.
-4. Drop the old column:
-
-   ```sql
-   ALTER TABLE apps DROP COLUMN client_secret;
-   ```
-
-Until step 4, you can still roll back the Worker. The previous version accepts only the original secrets, so apps registered or rotated since the deploy will not be able to sign anyone in.
-
-**Rolling back also restores revoked original secrets.** The old column still holds each app's original hash, and the previous version checks only that. If you revoke an **Original** secret, or set it to expire, before step 4, clear the old copy too:
-
-```sql
-UPDATE apps SET client_secret = NULL WHERE app_uuid = '<app_uuid>';
-```
 
 ## Rolling back
 

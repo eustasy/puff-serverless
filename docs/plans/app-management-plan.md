@@ -334,30 +334,15 @@ Form fields: `client_id`, `name`, `redirect_uris`, `licensing_mode`, `trial_days
 - [ ] **Step 5: Check in a browser** with `npx wrangler dev`, only if a non-production database is configured; confirm which one first. Register an app, add a second secret, expire the first, set a tier and price, then disable and enable. If no such database exists, report this step as not done.
 - [ ] **Step 6: Commit** `Add operator pages for managing apps.`
 
-### Task 7: Documentation and migration
+### Task 7: Documentation
 
 **Files:**
 
 - Modify: `docs/{Deployment,Operations,Architecture,Hierarchy}.md`, `CLAUDE.md`, `.github/instructions/{architecture,database,security}.instructions.md`, `docs/plans/phase-1-7-parity.md`, `docs/plans/app-management.md`
 
-- [ ] **Step 1: Add the migration to `docs/Deployment.md`:** apply `sql/app_secrets.sql` and the updated `sql/schedules.sql`, run the SQL below, deploy, confirm an app can log in, then `ALTER TABLE apps DROP COLUMN client_secret;`.
-
-```sql
--- Run once, before deploying. Skips any app that already has a secret.
-INSERT INTO app_secrets (app_secret_uuid, app_uuid, secret_name, secret_value, secret_algo)
-SELECT gen_random_uuid()::STRING, a.app_uuid, 'Original', a.client_secret, 'SHA-384'
-FROM apps AS a
-WHERE a.client_secret IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM app_secrets AS s WHERE s.app_uuid = a.app_uuid);
-
-ALTER TABLE apps ALTER COLUMN client_secret DROP NOT NULL;
-```
-
-Warn against re-running the copy after deploying: it could restore a revoked secret. State that rolling back the Worker works only for apps created before the deploy, using their original secrets.
-
-- [ ] **Step 2: Replace the SQL registration steps** in `docs/Operations.md` with the page at `/admin/apps`, and add a "Rotating a client secret" section: add, deploy to the app, expire the old one, watch its last-used time. Include the leak case: revoke immediately.
-- [ ] **Step 3: Correct pricing in `docs/Deployment.md`:** use the page, and state that `billing_interval` is `month` or `year`.
-- [ ] **Step 4: Update the rest:** import order (`app_secrets.sql` after `apps.sql`), the `apps` column descriptions, and the parity checkbox. Mark the design as implemented.
-- [ ] **Step 5: Check** that `git grep -nE 'client_secret' docs sql src .github CLAUDE.md` shows no text implying the hash lives on `apps`, apart from the migration and history.
-- [ ] **Step 6: Run** `npm run lint && npm run build && npx vitest run --coverage`; expect PASS with the thresholds met.
-- [ ] **Step 7: Commit** `Document operator app management and the app_secrets migration.`
+- [ ] **Step 1: Replace the SQL registration steps** in `docs/Operations.md` with the page at `/admin/apps`, and add a "Rotating a client secret" section: add, deploy to the app, expire the old one, watch its last-used time. Include the leak case: revoke immediately.
+- [ ] **Step 2: Correct pricing in `docs/Deployment.md`:** use the page, and state that `billing_interval` is `month` or `year`.
+- [ ] **Step 3: Update the rest:** import order (`app_secrets.sql` after `apps.sql`), the `apps` column descriptions, and the parity checkbox. Mark the design as implemented.
+- [ ] **Step 4: Check** that `git grep -nE 'client_secret' docs sql src .github CLAUDE.md` shows no text implying the hash lives on `apps`, apart from history.
+- [ ] **Step 5: Run** `npm run lint && npm run build && npx vitest run --coverage`; expect PASS with the thresholds met.
+- [ ] **Step 6: Commit** `Document operator app management.`
