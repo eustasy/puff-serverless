@@ -18,6 +18,8 @@ import {
   updateSubscription,
   type BillingProvider,
   type ProviderSubscription,
+  removePricing,
+  setPricing,
 } from "../src/billing.js"
 import { FakeDb, pgError } from "./helpers/fake-db.js"
 
@@ -851,5 +853,71 @@ describe("openBillingPortal (error paths)", () => {
       returnUrl: "https://b",
     })
     expect(r).toMatchObject({ error: true, status: 502 })
+  })
+})
+
+describe("setPricing", () => {
+  const input = { tier: "pro", price_cents: 3000, currency: "usd", billing_interval: "month", provider_price_id: "price_1" }
+  const dbWith = (tiers: unknown[]) =>
+    new FakeDb().on(/FROM app_key_values/, { rows: tiers }).on(/INSERT INTO billing_pricing/, { rowCount: 1 })
+
+  it("upserts the price for a declared tier", async () => {
+    const db = dbWith([{}])
+    expect((await setPricing(db.client, "a1", input)).status).toBe(200)
+    const declared = db.calls.find((call) => /app_key_values/.test(call.text))!
+    expect(declared.values).toEqual(["a1", "license:tiers:pro"])
+    const insert = db.calls.find((call) => /INSERT/.test(call.text))!
+    expect(insert.text).toMatch(/ON CONFLICT \(app_uuid, tier\)/)
+    expect(insert.values.slice(1)).toEqual(["a1", "pro", 3000, "usd", "month", "price_1"])
+  })
+
+  it("rejects a tier the app has not declared", async () => {
+    const db = dbWith([])
+    expect((await setPricing(db.client, "a1", input)).status).toBe(400)
+    expect(db.calls.some((call) => /INSERT/.test(call.text))).toBe(false)
+  })
+
+  it.each([
+    { price_cents: -1 },
+    { price_cents: 1.5 },
+    { currency: "USD" },
+    { currency: "us" },
+    { billing_interval: "week" },
+    { provider_price_id: "prod_1" },
+  ])("rejects %j without querying", async (bad) => {
+    const db = new FakeDb()
+    expect((await setPricing(db.client, "a1", { ...input, ...bad })).status).toBe(400)
+    expect(db.calls).toEqual([])
+  })
+
+  it("maps a DB error to 500", async () => {
+    const db = new FakeDb().on(/FROM app_key_values/, pgError("08006"))
+    expect((await setPricing(db.client, "a1", input)).status).toBe(500)
+  })
+})
+
+describe("removePricing", () => {
+  const dbWith = (subscriptions: unknown[], deleted: number) =>
+    new FakeDb().on(/FROM subscriptions/, { rows: subscriptions }).on(/DELETE FROM billing_pricing/, { rowCount: deleted })
+
+  it("removes an unused price", async () => {
+    const db = dbWith([], 1)
+    expect((await removePricing(db.client, "a1", "pro")).status).toBe(200)
+    expect(db.calls.find((call) => /DELETE/.test(call.text))!.values).toEqual(["a1", "pro"])
+  })
+
+  it("refuses while a subscription on the tier is live", async () => {
+    const db = dbWith([{}], 1)
+    expect((await removePricing(db.client, "a1", "pro")).status).toBe(409)
+    expect(db.calls.some((call) => /DELETE/.test(call.text))).toBe(false)
+  })
+
+  it("returns 404 when there is no such price", async () => {
+    expect((await removePricing(dbWith([], 0).client, "a1", "pro")).status).toBe(404)
+  })
+
+  it("maps a DB error to 500", async () => {
+    const db = new FakeDb().on(/FROM subscriptions/, pgError("08006"))
+    expect((await removePricing(db.client, "a1", "pro")).status).toBe(500)
   })
 })
