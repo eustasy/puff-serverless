@@ -2,7 +2,6 @@ CREATE TABLE public.apps (
     app_uuid STRING NOT NULL,
     app_name STRING NOT NULL,
     client_id STRING NOT NULL,
-    client_secret STRING NOT NULL,
     redirect_uris STRING[] NOT NULL,
     app_active BOOLEAN NOT NULL DEFAULT TRUE,
     app_licensing_mode STRING NOT NULL DEFAULT 'none',

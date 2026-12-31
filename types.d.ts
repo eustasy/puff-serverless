@@ -221,7 +221,6 @@ declare global {
     app_uuid: string
     app_name: string
     client_id: string
-    client_secret: string
     redirect_uris: string[]
     app_active: boolean
     app_licensing_mode: "none" | "seat" | "usage" | "floating"

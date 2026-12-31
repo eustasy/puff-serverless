@@ -30,7 +30,6 @@ const appRow = (over: Partial<AppRow> = {}): AppRow =>
     app_uuid: "a1",
     app_name: "Demo App",
     client_id: "c1",
-    client_secret: "s",
     redirect_uris: ["https://app/cb"],
     app_active: true,
     app_licensing_mode: "seat",
