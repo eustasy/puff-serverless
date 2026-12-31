@@ -231,6 +231,16 @@ declare global {
     app_created_at: Date
   }
 
+  // `secret_value` is deliberately absent: only src/app-secrets.ts reads it.
+  interface AppSecretRow {
+    app_secret_uuid: string
+    app_uuid: string
+    secret_name: string
+    secret_created_at: Date
+    secret_last_used: Date | null
+    secret_expires_at: Date | null
+  }
+
   interface OAuthGrantRow {
     grant_value: string
     grant_type: "authorization_code" | "refresh_token"
