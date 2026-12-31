@@ -3,9 +3,12 @@ import { EVENTS } from "../../../../../src/hooks/events.js"
 import { auditApp, field, loadApp, parseAppDetails, readForm } from "../../../../../src/utilities/admin-apps.js"
 import { methodNotAllowed, resultNegative, resultPositive } from "../../../../../src/utilities/responses.js"
 
-/** The names of the settings that differ between the stored app and the submitted form. */
+/**
+ * The names of the settings that differ between the stored app and the
+ * submitted form. Compared as text because `pg` returns INT8 as a string.
+ */
 function changedFields(app: AppRow, details: AppDetails): string[] {
-  return (Object.keys(details) as (keyof AppDetails)[]).filter((key) => JSON.stringify(app[key]) !== JSON.stringify(details[key]))
+  return (Object.keys(details) as (keyof AppDetails)[]).filter((key) => String(app[key]) !== String(details[key]))
 }
 
 /** Saves an app's name, redirect URIs, licensing mode and trial length. */

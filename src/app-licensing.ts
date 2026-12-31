@@ -9,8 +9,13 @@ import { hasLiveSubscriptionOnTier } from "./billing.js"
 import { parseWholeNumber, validateLicenseName } from "./utilities/app-validation.js"
 import { Rollback, runInTransaction } from "./utilities/transaction.js"
 
-export const LICENSING_KINDS = ["tier", "perm", "pool"] as const
+const LICENSING_KINDS = ["tier", "perm", "pool"] as const
 export type LicensingKind = (typeof LICENSING_KINDS)[number]
+
+/** Type guard for user-supplied kinds. */
+export function isLicensingKind(value: string): value is LicensingKind {
+  return (LICENSING_KINDS as readonly string[]).includes(value)
+}
 
 /** The storage key for an entry. The pool size is a single value, so `name` is ignored for it. */
 function keyFor(kind: LicensingKind, name: string): string {

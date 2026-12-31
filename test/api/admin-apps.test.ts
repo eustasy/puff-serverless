@@ -16,6 +16,12 @@ const secretsList = await import("../../functions/api/admin/apps/[app_uuid]/secr
 const secretsCreate = await import("../../functions/api/admin/apps/[app_uuid]/secrets/create.js")
 const secretsExpire = await import("../../functions/api/admin/apps/[app_uuid]/secrets/expire.js")
 const secretsRevoke = await import("../../functions/api/admin/apps/[app_uuid]/secrets/revoke.js")
+const licensingRead = await import("../../functions/api/admin/apps/[app_uuid]/licensing/read.js")
+const licensingSet = await import("../../functions/api/admin/apps/[app_uuid]/licensing/set.js")
+const licensingRemove = await import("../../functions/api/admin/apps/[app_uuid]/licensing/remove.js")
+const pricingList = await import("../../functions/api/admin/apps/[app_uuid]/pricing/list.js")
+const pricingSet = await import("../../functions/api/admin/apps/[app_uuid]/pricing/set.js")
+const pricingRemove = await import("../../functions/api/admin/apps/[app_uuid]/pricing/remove.js")
 
 const app: AppRow = {
   app_uuid: "a1",
@@ -51,8 +57,21 @@ const run = async (handler: unknown, db: FakeDb, form?: Record<string, string>) 
   return { response, status: response.status, body: await response.text() }
 }
 
+const price = { tier: "pro", price_cents: "3000", currency: "usd", billing_interval: "month", provider_price_id: "price_1" }
+const tierRows =
+  (label = "Pro") =>
+  (values: unknown[]) => ({
+    rows: values[1] === "license:tiers:%" ? [{ kv_key: "license:tiers:pro", kv_value: label }] : [],
+  })
+
 const appDb = (row: AppRow = app) =>
   new FakeDb()
+    .on(/kv_key LIKE/, tierRows())
+    .on(/SELECT 1 FROM app_key_values/, { rows: [{}] })
+    .on(/SELECT kv_value FROM app_key_values/, { rows: [] })
+    .on(/SELECT 1 FROM (billing_pricing|subscriptions)/, { rows: [] })
+    .on(/FROM billing_pricing\s+WHERE app_uuid = \$1 ORDER BY/, { rows: [{ ...price, price_cents: "3000" }] })
+    .on(/DELETE FROM (app_key_values|billing_pricing)/, { rowCount: 1 })
     .on(/FROM apps/, { rows: [row] })
     .on(/UPDATE apps/, { rowCount: 1 })
     .on(/count\(\*\)/, { rows: [{ count: 1 }] })
@@ -132,6 +151,12 @@ const APP_ENDPOINTS: [string, unknown, Record<string, string> | undefined][] = [
   ["secrets/create", secretsCreate.onRequestPost, { secret_name: "New" }],
   ["secrets/expire", secretsExpire.onRequestPost, { app_secret_uuid: "s1" }],
   ["secrets/revoke", secretsRevoke.onRequestPost, { app_secret_uuid: "s1" }],
+  ["licensing/read", licensingRead.onRequestGet, undefined],
+  ["licensing/set", licensingSet.onRequestPost, { kind: "tier", name: "pro", value: "Pro" }],
+  ["licensing/remove", licensingRemove.onRequestPost, { kind: "tier", name: "pro" }],
+  ["pricing/list", pricingList.onRequestGet, undefined],
+  ["pricing/set", pricingSet.onRequestPost, price],
+  ["pricing/remove", pricingRemove.onRequestPost, { tier: "pro" }],
 ]
 
 describe("every app endpoint", () => {
@@ -181,6 +206,14 @@ describe("POST update", () => {
       target_label: "Renamed",
       event_metadata: { changed: ["app_name"] },
     })
+  })
+})
+
+describe("POST update with an unchanged trial", () => {
+  it("does not report a change when the driver returns the integer as a string", async () => {
+    const stored = { ...app, app_default_trial_days: "14" as unknown as number }
+    await run(update.onRequestPost, appDb(stored), { ...details, trial_days: "14" })
+    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_metadata: { changed: [] } })
   })
 })
 
@@ -251,6 +284,87 @@ describe("secrets", () => {
   })
 })
 
+describe("licensing", () => {
+  it("offers the pool size only for floating apps", async () => {
+    expect((await run(licensingRead.onRequestGet, appDb({ ...app, app_licensing_mode: "seat" }))).body).not.toContain('value="pool"')
+    expect((await run(licensingRead.onRequestGet, appDb({ ...app, app_licensing_mode: "floating" }))).body).toContain('value="pool"')
+  })
+
+  it("escapes labels", async () => {
+    const db = new FakeDb()
+      .on(/FROM apps/, { rows: [app] })
+      .on(/kv_key LIKE/, tierRows('"><script>'))
+      .on(/SELECT kv_value/, { rows: [] })
+    const { body } = await run(licensingRead.onRequestGet, db)
+    expect(body).toContain("&lt;script&gt;")
+    expect(body).not.toContain("<script>")
+  })
+
+  it.each([licensingSet.onRequestPost, licensingRemove.onRequestPost])("rejects an unknown kind without querying", async (handler) => {
+    const db = new FakeDb()
+    expect((await run(handler, db, { kind: "role", name: "pro", value: "Pro" })).status).toBe(400)
+    expect(db.calls).toEqual([])
+  })
+
+  it.each([
+    [licensingSet.onRequestPost, "app.licensing.set"],
+    [licensingRemove.onRequestPost, "app.licensing.removed"],
+  ])("saves, audits and refreshes", async (handler, event_type) => {
+    const { response } = await run(handler, appDb(), { kind: "tier", name: "pro", value: "Pro" })
+    expect(response.headers.get("HX-Trigger")).toBe("appLicensingChanged")
+    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_type, event_metadata: { kind: "tier", name: "pro" } })
+  })
+
+  it("passes a refusal through", async () => {
+    const db = new FakeDb().on(/FROM apps/, { rows: [app] }).on(/SELECT 1 FROM billing_pricing/, { rows: [{}] })
+    const { status, body } = await run(licensingRemove.onRequestPost, db, { kind: "tier", name: "pro" })
+    expect(status).toBe(409)
+    expect(body).toContain("result-negative")
+    expect(mocks.emitFromContext).not.toHaveBeenCalled()
+  })
+})
+
+describe("pricing", () => {
+  it("shows prices in major units and says existing subscriptions are unaffected", async () => {
+    const { body } = await run(pricingList.onRequestGet, appDb())
+    expect(body).toContain("30.00 usd / month")
+    expect(body).toContain("Existing subscriptions keep their current Stripe price.")
+    expect(body).toContain('<option value="pro">')
+  })
+
+  it("asks for a tier first when none is declared", async () => {
+    const db = new FakeDb()
+      .on(/FROM apps/, { rows: [app] })
+      .on(/kv_key LIKE/, { rows: [] })
+      .on(/FROM billing_pricing/, { rows: [] })
+    const { body } = await run(pricingList.onRequestGet, db)
+    expect(body).toContain("Add a tier before setting a price.")
+    expect(body).not.toContain("<form")
+  })
+
+  it("rejects a price that is not whole cents without querying", async () => {
+    const db = new FakeDb()
+    const { status, body } = await run(pricingSet.onRequestPost, db, { ...price, price_cents: "30.00" })
+    expect(status).toBe(400)
+    expect(body).toContain("Enter the price in cents as a whole number, for example 3000.")
+    expect(db.calls).toEqual([])
+  })
+
+  it.each([
+    [pricingSet.onRequestPost, "app.pricing.set"],
+    [pricingRemove.onRequestPost, "app.pricing.removed"],
+  ])("saves, audits and refreshes", async (handler, event_type) => {
+    const { response } = await run(handler, appDb(), price)
+    expect(response.headers.get("HX-Trigger")).toBe("appPricingChanged")
+    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_type, event_metadata: { tier: "pro" } })
+  })
+
+  it("passes a refusal through", async () => {
+    const db = new FakeDb().on(/FROM apps/, { rows: [app] }).on(/FROM subscriptions/, { rows: [{}] })
+    expect((await run(pricingRemove.onRequestPost, db, { tier: "pro" })).status).toBe(409)
+  })
+})
+
 describe("unsupported methods", () => {
   it.each([
     [list, "GET"],
@@ -263,6 +377,12 @@ describe("unsupported methods", () => {
     [secretsCreate, "POST"],
     [secretsExpire, "POST"],
     [secretsRevoke, "POST"],
+    [licensingRead, "GET"],
+    [licensingSet, "POST"],
+    [licensingRemove, "POST"],
+    [pricingList, "GET"],
+    [pricingSet, "POST"],
+    [pricingRemove, "POST"],
   ])("returns 405 with the allowed method", async (module, allow) => {
     const { response, status } = await run(module.onRequest, new FakeDb())
     expect(status).toBe(405)

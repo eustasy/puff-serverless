@@ -255,7 +255,8 @@ export interface PricingInput {
   provider_price_id: string
 }
 
-function pricingProblem(input: PricingInput): string | null {
+/** What is wrong with a price, as a message for the operator, or null when it is valid. */
+export function pricingProblem(input: PricingInput): string | null {
   if (!Number.isSafeInteger(input.price_cents) || input.price_cents < 0) {
     return "Enter the price in cents as a whole number, for example 3000."
   }
