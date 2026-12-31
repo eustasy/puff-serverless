@@ -25,9 +25,10 @@ A redesign brief, not a recreation checklist. The current pages grew up as devel
 The audience is the design/execution agent. Findings are numbered (`F#` friction, `A#` accessibility) so the per-surface briefs and stages can reference them. "MUST" items are acceptance criteria; "SHOULD" items are strong defaults the designer may overrule with a written reason in this file. Deliverables of the execution phase:
 
 1. A rewritten `public/assets/main.css` (design tokens + components).
-2. Rewritten static pages under `public/`.
-3. Updated markup in the server-rendered shells and HTML fragments (`functions/**.ts`, `src/utilities/`), kept in lockstep with the CSS per [the fragment class contract](#the-fragment-class-contract).
-4. The [Verification](#verification) checklists, completed.
+2. Rewritten signed-out pages under `public/`.
+3. A shared sidebar shell for every signed-in page, and updated markup in the server-rendered pages and HTML fragments (`functions/**.ts`, `src/utilities/`), kept in lockstep with the CSS per [the fragment class contract](#the-fragment-class-contract).
+4. The My apps page and the two app addresses it needs.
+5. The [Verification](#verification) checklists, completed.
 
 ## Goals
 
@@ -40,10 +41,11 @@ The audience is the design/execution agent. Findings are numbered (`F#` friction
 
 These are decisions, not open questions:
 
-- [x] **UI lives in `public/`**: HTML, CSS, and minimal **vanilla** client-side JS. No frameworks, no build step, no preprocessor. `webauthn.js` stays as the model for what client JS should look like (self-contained module, loaded only where needed).
+- [x] **Signed-out pages, CSS and JS live in `public/`; signed-in pages are rendered by `functions/`** through `signedInPage` (`src/utilities/signed-in-page.ts`), so the sidebar exists in one place. Plain HTML, CSS, and minimal **vanilla** client-side JS. No frameworks, no build step, no preprocessor. `webauthn.js` stays as the model for what client JS should look like (self-contained module, loaded only where needed).
 - [x] **Dynamic content stays HTMX**: API endpoints return HTML fragments, not JSON. The HTMX 4 conventions in `.github/instructions/frontend.instructions.md` (explicit attribute sets, no implicit inheritance, `hx-disable`, `HX-Trigger` refresh events) carry over unchanged.
 - [x] **No key-value UI.** The "Stored Data" section on `account.html` is removed, not redesigned. The `/api/keyvalues/*` endpoints remain (programmatic/API surface) — only the page section goes.
-- [x] **Account settings and Organisation settings are separate surfaces.** `/account` is personal (identity, security, sessions); `/organisations/:org_uuid` is the org's home. The account page links to organisations; it does not embed their management.
+- [x] **Navigation is a sidebar**, grouped by what is being managed (you, an organisation, Puff itself), not by role. Roles only decide which items are shown.
+- [x] **Personal, organisation and operator pages are separate surfaces.** `/account/*` is personal (identity, security, sessions); `/organisations/:org_uuid/*` is one organisation; `/admin/*` is the Puff install.
 - [x] **Billing is managed per-organisation**, at `/organisations/:org_uuid/billing`. No account-level billing surface.
 - [x] **CSP-safe**: no inline event handlers, no `eval`-adjacent patterns. Small inline `<script>` blocks of the existing style (DOM-only, CSP-safe) are acceptable; anything bigger becomes a module in `public/assets/`.
 - [x] **Reflected user input goes through `escapeHtml`** (`src/utilities/escape.ts`) — unchanged.
@@ -53,7 +55,7 @@ These are decisions, not open questions:
 
 Static pages (`public/`): `index.html` (workflow index), `login.html`, `register.html`, `account.html` (dashboard: emails, password, 2FA, passkeys, linked accounts, sessions, stored data, organisations), `2fa.html`, `password-upgrade.html`, `logout.html`, `reset/request.html`, `reset/set.html`.
 
-Server-rendered shells (`functions/`): `/organisations/:org_uuid` (panel shell → `read` fragment: details, lifecycle, teams, members, invitations), `/organisations/:org_uuid/billing` (subscriptions, payment-method portal, invoices), `/invite?token=…`, `/federated-signup?token=…`, and the **OAuth consent screen** built by `src/utilities/oauth-authorize.ts` (`buildConsentPage` / the error page).
+Server-rendered shells (`functions/`): `/organisations/:org_uuid` (panel shell → `read` fragment: details, lifecycle, teams, members, invitations), `/organisations/:org_uuid/apps` and `/organisations/:org_uuid/apps/:app_uuid` (subscribing, access, seats and pools, budgets), `/organisations/:org_uuid/billing` (subscriptions, payment-method portal, invoices), `/admin/apps` and `/admin/apps/:app_uuid` (operator only), `/invite?token=…`, `/federated-signup?token=…`, and the **OAuth consent screen** built by `src/utilities/oauth-authorize.ts` (`buildConsentPage` / the error page).
 
 Fragments: ~50 `.ts` files under `functions/api/` (plus helpers in `src/utilities/`) emit classed HTML — lists (emails, sessions, passkeys, external identities, organisations, teams, members, invitations, billing), status panels (2FA), result messages, and the providers button row.
 
@@ -61,8 +63,8 @@ Styling: one stylesheet, `public/assets/main.css` — Bootstrap-4-era palette (`
 
 ## UX audit — friction findings
 
-- **F1 — `index.html` is a developer index, not a landing page.** An `<h3>`-headed nested list of workflows, half of them not links. The root URL should route: signed-in → `/account`, signed-out → `/login`. The root `functions/_middleware.ts` already does presence-only cookie redirects for page groups, so this can be a server-side redirect rather than a JS sniff.
-- **F2 — Logout is a destination, not an action.** Today: navigate to `/logout`, then click a button. Logout should be a header action (`hx-post` + `hx-confirm`) available on every signed-in page; `/logout` survives only as the post-logout confirmation/fallback page.
+- **F1 — `index.html` is a developer index, not a landing page.** An `<h3>`-headed nested list of workflows, half of them not links. The root URL should route: signed-in → `/apps` (My apps), signed-out → `/login`. The root `functions/_middleware.ts` already does presence-only cookie redirects for page groups, so this can be a server-side redirect rather than a JS sniff.
+- **F2 — Logout is a destination, not an action.** Today: navigate to `/logout`, then click a button. Logout should be a sidebar action (`hx-post` + `hx-confirm`) available on every signed-in page; `/logout` survives only as the post-logout confirmation/fallback page.
 - **F3 — `account.html` is a monolith with no orientation.** No identity context ("signed in as …"), no in-page navigation, a bare "Log Out" link buried between Linked accounts and Sessions, and section order that buries security controls. Needs grouping and an explicit order (see brief).
 - **F4 — Manual "Refresh" buttons expose machinery.** Emails, Sessions, Stored Data, and Organisations all carry refresh buttons, but every mutation already refreshes its list via `HX-Trigger` events. Remove the buttons.
 - **F5 — The reset token is an editable text field** on `reset/set.html`, populated from the URL by inline script. When the token is in the URL it should be a hidden input; show a visible field only as the no-token fallback.
@@ -80,8 +82,8 @@ Styling: one stylesheet, `public/assets/main.css` — Bootstrap-4-era palette (`
 The current frontend contains **one** ARIA attribute in total (an `aria-describedby` on the account page's password field). Concretely:
 
 - **A1 — HTMX swaps are silent to assistive technology.** Result messages (login errors, success confirmations) swap into plain `<div>`s. Fix: every message-area `.result-area` is a **pre-existing live region** — `role="status"` (polite) as the default, with error fragments announced via a `role="alert"` element _inside_ the swapped fragment where immediate announcement matters. Because the target `div`s already exist in the DOM before the swap, `innerHTML` swaps into them announce correctly. The single place to standardise message markup is `src/utilities/responses.ts` (`resultPositive`/`resultNegative` helpers) plus the handful of endpoints that hand-roll message HTML.
-- **A2 — No landmarks on most pages.** Only `account.html` and the org shells have `<header>`/`<main>`; everything else is a bare `div.container`. Every page gets `<main>`, a `<header>` where there is a shell, and `<nav>` where navigation exists.
-- **A3 — No skip link.** Required once the shared header lands (WCAG 2.4.1).
+- **A2 — No landmarks on most pages.** Only `account.html` and the org shells have `<header>`/`<main>`; everything else is a bare `div.container`. Every page gets `<main>`; signed-in pages also get a labelled `<nav>` for the sidebar.
+- **A3 — No skip link.** Required once the sidebar lands (WCAG 2.4.1).
 - **A4 — State is conveyed by colour alone** (WCAG 1.4.1). `.result-positive`/`.result-negative` differ only in green vs red text. Add a non-colour signal — an icon or a visible "Success:"/"Error:" prefix — emitted by the response helpers so all ~50 fragment files inherit it.
 - **A5 — Button contrast fails AA** (WCAG 1.4.3). White text on `#28a745` ≈ 3.1:1 and on `#007bff` ≈ 4.0:1 (both fail 4.5:1); `#dc3545` ≈ 4.5:1 (borderline). The token palette must use AA-passing pairs, and meet 1.4.11 (3:1 non-text) for input borders and focus rings.
 - **A6 — No visible focus styling.** Browser default only. Design a `:focus-visible` ring as a token (offset + colour) applied to every interactive element (WCAG 2.4.7, 2.4.13 awareness).
@@ -98,7 +100,7 @@ The current frontend contains **one** ARIA attribute in total (an `aria-describe
 
 ```text
 Signed out
-  /                  → redirect to /login (or /account when a session cookie is present)
+  /                  → redirect to /login (or /apps when a session cookie is present)
   /login             one sign-in surface: password + passkey + federated providers
   /register          create account
   /reset/request     request reset link
@@ -109,16 +111,79 @@ Signed out
   /federated-signup  confirm account creation from a federated identity
   /oauth/authorize   consent screen (third-party app authorisation)
 
-Signed in
-  /account                          Account Settings (personal)
-  /organisations/:org_uuid          Organisation Settings (per-org)
-  /organisations/:org_uuid/billing  Organisation Billing (per-org)
-  /logout                           post-logout confirmation / fallback
+Signed in: you
+  /apps                                     My apps; where sign-in lands
+  /account                                  Emails
+  /account/security                         Password, 2FA, passkeys, linked accounts, sessions
+  /organisations                            Your organisations, and create one
+
+Signed in: one organisation
+  /organisations/:org_uuid                  Overview
+  /organisations/:org_uuid/people           Members and invitations
+  /organisations/:org_uuid/teams            Teams
+  /organisations/:org_uuid/apps             Apps
+  /organisations/:org_uuid/apps/:app_uuid   One app: subscription, access, seats, budget
+  /organisations/:org_uuid/billing          Subscriptions, payment methods, invoices
+  /organisations/:org_uuid/settings         Rename, disable, delete
+
+Signed in: operators
+  /admin/apps                               Apps and pricing
+  /admin/apps/:app_uuid                     One app: details, secrets, tiers, metered charges
+  /admin/billing                            Subscriptions and usage across organisations
+  /admin/system                             Signing keys and scheduled jobs
+
+/logout                                     post-logout confirmation / fallback
 ```
 
-**Shared shell.** Signed-in pages (`/account`, org pages) share a slim header: product name (links to `/account`), and a Log Out button (`hx-post="/api/user/logout"` + `hx-confirm`). A skip link precedes it. Signed-out pages keep the centered-card layout with no header chrome. Showing "signed in as `<email>`" in the header requires a small identity fragment endpoint that does not exist today — see [Open questions](#open-questions--decisions-for-the-design-phase).
+### Sidebar
 
-**Account ⇄ organisation boundary.** `/account`'s Organisations section is a _directory_: each org the user belongs to, their roles, a "Create organisation" control, and links out to each org's page. All management (rename, teams, members, invitations, entitlements, lifecycle, billing) lives on the org's own pages.
+Every signed-in page has the same sidebar. Signed-out pages, `/invite`, `/federated-signup` and the consent screen keep the centred card with no sidebar.
+
+```text
+Puff
+
+YOU
+  My apps
+  Emails
+  Security
+  Organisations
+
+ORGANISATION
+  Acme ▾
+  Overview
+  People
+  Teams
+  Apps
+  Billing
+  Settings
+
+PUFF ADMIN
+  Apps & pricing
+  Subscriptions & usage
+  System
+
+you@example.com
+Log out
+```
+
+| Item                                     | Shown to                                       | Checked with            |
+| ---------------------------------------- | ---------------------------------------------- | ----------------------- |
+| My apps, Emails, Security, Organisations | Everyone                                       | Signed in               |
+| Overview, Teams                          | Everyone in the organisation, including guests | `org:view`              |
+| People                                   | `owner`, `admin`, `member`                     | `org:members:view`      |
+| Apps                                     | `owner`, `admin`, `billing`                    | `org:entitlements:read` |
+| Billing                                  | `owner`, `admin` (view only), `billing`        | `org:billing:read`      |
+| Settings                                 | `owner`, `admin`                               | `org:update`            |
+| Puff Admin                               | Operators                                      | `OPERATOR_USER_UUIDS`   |
+
+- **Hiding a link is not access control.** Every page's fragments keep their own permission checks, so a typed URL is still refused.
+- **Roles add up.** Someone who is both `member` and `billing` sees each item that either role allows, once.
+- **Team leads have no section of their own.** They use Teams, where the teams they lead can be edited.
+- **Organisation switcher.** With one organisation, show its name. With more, list the others as links to their Overview page, in a `<details>`. On pages outside an organisation, the section lists the person's organisations instead of the items. With none, leave the section out.
+- **Puff Admin looks different.** Being an operator gives no access to organisations, so the section must not look like part of one.
+- **Loading.** The page shell has no database access, so it renders the You section and Log Out itself, and loads the rest from a new fragment, `GET /api/navigation`. The page passes its own path, so the fragment can mark the current item with `aria-current="page"` and knows which organisation to show. Reserve the space so that the page does not jump, and if the fragment fails, the You section still works.
+- **Small screens.** The sidebar becomes a menu behind a labelled Menu button in a top bar. It must work without custom JavaScript (for example the native `popover` attribute), close with Escape, and return focus to the button.
+- **Accessibility.** One `<nav aria-label="Main">`, a heading for each section with its links in a list, a skip link before it, and a current item that is not marked by colour alone.
 
 ## Per-surface briefs
 
@@ -150,33 +215,62 @@ Same skeleton as reset/set with the explanatory paragraph. Tone matters: this in
 
 ### Logout (`/logout`)
 
-Becomes the _post-logout_ page ("You're signed out" + sign-in link) and the no-JS/no-header fallback for triggering logout. The primary logout affordance moves to the shared header (F2).
+Becomes the _post-logout_ page ("You're signed out" + sign-in link) and the no-JS fallback for triggering logout. The primary logout affordance moves to the sidebar (F2).
 
-### Account Settings (`/account`)
+### My apps (`/apps`)
 
-Job: manage the personal account. Remove: Stored Data section (fixed constraint), all Refresh buttons (F4), the stray mid-page Log Out link (F2, F3). Section order, grouped under labelled landmarks with an in-page table of contents (anchor links — no JS):
+Job: open an app. This is where sign-in lands unless the person was on their way somewhere else, and the product name in the sidebar links to it.
 
-1. **Emails** — list (primary/verified badges per F9, row actions named per A10) + add-email form with co-located feedback (F8).
-2. **Security** — password change (live requirements), 2FA status/setup/remove, passkeys, linked accounts. These are siblings under one "Security" heading.
-3. **Sessions** — current sessions list + "terminate all others" (danger-styled, named confirm).
-4. **Organisations** — the directory described in the IA section.
+- **What is listed:** every active app the person can use, once each. That is every free app, and each licensed app they can use through at least one organisation. The rules must be the ones sign-in uses (`checkAppAccess` and `listAccessibleOrgs` in `src/app-access.ts`), so that the page never offers an app that then refuses them.
+- **What each app shows:** its name, an **Open** link to its app link, an **About** link to its homepage, and, for a licensed app, the organisations they can use it through. Leave out a link that is not set, so an app with neither still appears by name.
+- **Empty state:** say that there are no apps yet, and that an organisation's admins give access to licensed ones.
 
-Layout: single column with sticky in-page nav is the default recommendation; tabs are the alternative (Open question). Every list keeps its `HX-Trigger`-driven auto-refresh.
+Each app stores two new addresses, both optional and set by the operator at `/admin/apps`:
 
-### Organisation Settings (`/organisations/:org_uuid`)
+| Column         | Label    | Used for                                                                                                              |
+| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------- |
+| `app_link`     | App link | Where **Open** goes: the address where a person starts using the app, which then signs them in through Puff           |
+| `app_homepage` | Homepage | Where **About** goes: a public page about the app. Also linked from an organisation's app list and the consent screen |
 
-Job: run one organisation. The `h1` is the organisation's name (F11). Capability-gated sections (the `read` fragment already branches on `can()`):
+- Both are nullable `STRING` columns on `apps`. An empty field clears the address.
+- Only `https://` addresses are accepted, plus `http://localhost` for development. Anything else, `javascript:` in particular, is refused when saved, and both go through `escapeHtml` when shown.
+- The app link is not a redirect URI and is never used as one, so it plays no part in deciding where sign-in codes are sent.
+- On the live database, add both columns before deploying the code that reads them.
 
-1. **Profile** — rename.
-2. **Teams** — create, list, per-team detail.
-3. **Members** — list with roles; add member and invite forms; role `<select>`s gain one-line descriptions of each role (F11).
-4. **Invitations** — pending list (invite-capable callers only).
-5. **Billing** — a prominent link card to the billing page.
-6. **Danger zone** — Disable/Enable and Delete, visually separated, confirms naming the org (F12).
+### Your pages (`/account`, `/account/security`, `/organisations`)
+
+Job: manage the personal account. `public/account.html` is replaced by pages rendered in `functions/`. Remove: Stored Data section (fixed constraint), all Refresh buttons (F4), the stray mid-page Log Out link (F2, F3).
+
+1. **Emails** (`/account`) — list (primary/verified badges per F9, row actions named per A10) + add-email form with co-located feedback (F8). Stays at `/account` so that existing links keep working.
+2. **Security** (`/account/security`) — password change (live requirements), 2FA status/setup/remove, passkeys, linked accounts, then current sessions + "terminate all others" (danger-styled, named confirm).
+3. **Organisations** (`/organisations`) — each organisation the person belongs to, their roles, a link to its Overview, and a "Create organisation" control.
+
+Every list keeps its `HX-Trigger`-driven auto-refresh.
+
+### Organisation pages (`/organisations/:org_uuid/*`)
+
+Job: run one organisation. Today's single page and its `read` fragment are split up. The Overview `h1` is the organisation's name (F11), loaded with the page's content. The other pages' `h1` and title name the page (F13), because the shell does not know the organisation's name; the sidebar shows it. Controls stay capability-gated with `can()`.
+
+1. **Overview** — the organisation's name and status, your roles in it, and your teams. For people who can act on them: under-licensed and budget notices, and pending invitations. This is the only page some guests need, so it must make sense with nothing else on it.
+2. **People** — members with their roles; add and invite forms; role `<select>`s gain one-line descriptions of each role (F11); pending invitations (invite-capable callers only).
+3. **Teams** — create, list, per-team detail. Team leads get the editing controls for their own teams only.
+4. **Settings** — rename, then a visually separate danger zone with Disable/Enable and Delete, owners only, with confirms naming the org (F12).
+
+### Organisation Apps (`/organisations/:org_uuid/apps`, `/organisations/:org_uuid/apps/:app_uuid`)
+
+Already built; this phase restyles them. The list says at a glance which apps are in use, available or need attention. The app page keeps its order of subscription, access list, seats and pools, then budget. Buttons that change the bill state the new cost before confirming. Replace the "Back to organisation" links with the sidebar, but keep a link from an app to the app list.
 
 ### Organisation Billing (`/organisations/:org_uuid/billing`)
 
-Keep the three-section shape (subscriptions, payment methods portal, invoices). Breadcrumb back to the org. Empty states get real copy ("No invoices yet"), not bare tables. Indicator/alt fix (A12).
+Keep the three-section shape (subscriptions, payment methods portal, invoices). Empty states get real copy ("No invoices yet"), not bare tables. Indicator/alt fix (A12).
+
+### Operator pages (`/admin/*`)
+
+Job: run the Puff install. The endpoints exist, so new pages only present them.
+
+1. **Apps & pricing** (`/admin/apps`, `/admin/apps/:app_uuid`) — already built; restyle. A new client secret is shown once, so it must be hard to miss and easy to copy.
+2. **Subscriptions & usage** (`/admin/billing`) — new page over `/api/admin/billing/subscriptions` and `/api/admin/billing/usage`. Completes the "Operator billing dashboard" item in [billing-backlog.md](billing-backlog.md).
+3. **System** (`/admin/system`) — new page over `/api/admin/schedules` and `/api/admin/oauth-keys/*`. Key actions use danger styling and a confirm that says what will stop working.
 
 ### Invite accept (`/invite`) and federated signup (`/federated-signup`)
 
@@ -201,7 +295,7 @@ All in `public/assets/main.css`, as CSS custom properties + plain selectors. No 
   - Status messages — `.result-area` as live region (A1) with `.result-positive` / `.result-negative` keeping their class names, gaining icon/prefix (A4).
   - Badges — define `.badge` + semantic variants to replace the dead Bootstrap classes (F9).
   - Tables/lists — responsive behaviour on narrow screens (decision: horizontal scroll wrapper vs stacked rows — designer's call, applied consistently).
-  - Cards (org directory), section headers (replacing the `grid-header` float-ish layout), danger zone, `<details>/<summary>`, skip link, visually-hidden utility.
+  - Sidebar (sections, current item, organisation switcher, small-screen menu), cards (org directory), section headers (replacing the `grid-header` float-ish layout), danger zone, `<details>/<summary>`, skip link, visually-hidden utility.
   - Loading indicator — CSS-based, reduced-motion-aware (A7), decorative (A12).
 - **Dark mode** via `prefers-color-scheme` is cheap once tokens exist — SHOULD, decided in the design phase (Open question).
 - **Print/no-JS**: pages must render readable, properly labelled forms before HTMX loads; HTMX progressively enhances.
@@ -211,7 +305,7 @@ All in `public/assets/main.css`, as CSS custom properties + plain selectors. No 
 The execution phase MUST satisfy, on every page and fragment:
 
 1. **Landmarks & headings** — `<main>` everywhere; logical heading order, no skips (A2, F11).
-2. **Skip link** on pages with the shared header (A3).
+2. **Skip link** on pages with the sidebar (A3).
 3. **Status messages** announced via pre-existing live regions; errors perceivable without colour (A1, A4 — WCAG 4.1.3, 1.4.1).
 4. **Contrast** — 4.5:1 text, 3:1 non-text (A5 — 1.4.3, 1.4.11).
 5. **Visible focus** on all interactive elements (A6 — 2.4.7).
@@ -239,15 +333,18 @@ Each stage ships independently; `npm run lint && npm run build && npm test` gree
 - [ ] **Stage 1 — Design system.** Rewrite `main.css` (tokens + components) keeping all existing class names rendering sensibly; define `.badge` variants and resolve `form-input` (F9); new loading indicator (A7, A12); focus styles (A6); palette (A5). Add the stylesheet + viewport to the consent screen and error page (F10) — markup otherwise untouched. Lowest-risk, highest-coverage stage.
 - [ ] **Stage 2 — Message + fragment groundwork.** `responses.ts` helpers gain live-region/non-colour state (A1, A4); fragment sweep for captions, scope, named actions, confirms, empty states (A9–A11, F12).
 - [ ] **Stage 3 — Signed-out flow.** Root redirect (F1, deletes `index.html`'s index); rebuild login, register, 2FA, reset ×2, password-upgrade, logout-as-confirmation (F2, F5–F7, F13, A13, A14).
-- [ ] **Stage 4 — Account Settings.** Restructure per brief: remove Stored Data + Refresh buttons, shared header + skip link, section order, in-page nav (F2–F4, F8, A2, A3).
-- [ ] **Stage 5 — Organisation surfaces.** Org page (h1, role descriptions, danger zone — F11), billing page, invite, federated-signup, consent-screen content polish.
-- [ ] **Stage 6 — Verification pass.** The full matrix below; fix-forward.
+- [ ] **Stage 4 — Sidebar and your pages.** `/api/navigation` with tests for each role, the sidebar and skip link in `signedInPage`, then Emails, Security and Organisations: remove Stored Data + Refresh buttons (F2–F4, F8, A2, A3). Delete `public/account.html` and update the `/account` entries in `functions/_middleware.ts` and `run_worker_first`.
+- [ ] **Stage 5 — My apps.** Add `app_link` and `app_homepage` to `sql/apps.sql`, `src/apps.ts` and the operator's app forms; a function that lists a person's apps, with tests that it agrees with `checkAppAccess`; its fragment and the `/apps` page. Then change the default destination after sign-in, and for signed-in visitors to `/`, `/login` and `/register`, from `/account` to `/apps`.
+- [ ] **Stage 6 — Organisation surfaces.** Split the org page into Overview, People, Teams and Settings (h1, role descriptions, danger zone — F11); restyle Apps and Billing; invite, federated-signup, consent-screen content polish.
+- [ ] **Stage 7 — Operator pages.** Restyle Apps & pricing; add Subscriptions & usage, and System.
+- [ ] **Stage 8 — Verification pass.** The full matrix below; fix-forward.
 
 ## Verification
 
 Unit tests cover none of this (they run in Node, no browser); several fragment tests assert emitted HTML and **will** need updating alongside markup changes. Manual gates per stage:
 
-- [ ] **Keyboard-only walkthrough** of every flow: register → verify email → login (password / passkey / provider) → 2FA (+ bypass) → account sections → org create/manage → invite accept → billing → consent approve+deny → logout → reset → password-upgrade.
+- [ ] **Keyboard-only walkthrough** of every flow: register → verify email → login (password / passkey / provider) → 2FA (+ bypass) → my apps (open one) → sidebar and small-screen menu → your pages → org create/manage → invite accept → apps → billing → operator pages → consent approve+deny → logout → reset → password-upgrade.
+- [ ] **Sidebar per role**: guest, member, team lead, billing, admin, owner, operator, and someone in two organisations each see the right items, and a typed URL for a hidden page is refused.
 - [ ] **Screen reader smoke test** (NVDA/Firefox and VoiceOver/Safari): every form submission's outcome is announced; lists are navigable tables; headings/landmarks navigate sensibly.
 - [ ] **axe-core (or Lighthouse a11y) clean** on every page incl. server-rendered ones and the consent screen.
 - [ ] **Reduced-motion, 200% zoom, and 320px-wide** checks.
@@ -256,8 +353,6 @@ Unit tests cover none of this (they run in Node, no browser); several fragment t
 
 ## Open questions / decisions for the design phase
 
-- **Account layout**: single column + sticky in-page nav (default) vs tabs.
-- **Header identity** ("signed in as …") needs a small whoami fragment endpoint — new backend surface, so: ship the header without identity first, or add the endpoint in Stage 4?
 - **Dark mode** now (tokens make it cheap) or as a follow-up?
 - **Password visibility toggle** on password fields (small vanilla-JS module) — include or skip?
 - **Table responsive strategy**: scroll wrapper vs stacked rows.
@@ -265,8 +360,9 @@ Unit tests cover none of this (they run in Node, no browser); several fragment t
 
 ## Out of scope
 
-- Backend behaviour: endpoints, auth tiers, envelopes, status codes, enumeration posture.
-- Key-value UI (excluded by decision, not deferred) and any operator/admin UI.
+- Backend behaviour: endpoints, auth tiers, envelopes, status codes, enumeration posture. The exceptions are the read-only `/api/navigation` fragment and what My apps needs.
+- Key-value UI (excluded by decision, not deferred).
+- New operator features beyond the pages listed above.
 - Email templates and actual email delivery (separate production blocker).
 - New features (account deletion UI, org transfer, etc.) — IA leaves room; this phase doesn't build them.
 - i18n / translations.

@@ -9,7 +9,7 @@ Billing work that is not built yet. Nothing here is designed: each item needs it
 - [ ] **Payment emails.** Email everyone with the `billing` role when a payment fails or a renewal is coming up. A failed payment ends
       access at once, and today only Stripe's own emails, sent to the one billing address, can say so.
 - [ ] **Operator billing dashboard.** A page for `/api/admin/billing/subscriptions` and `/api/admin/billing/usage`, which exist but are not
-      used by any page.
+      used by any page. Planned as part of [Phase 11](phase-11-ui.md).
 
 ## Later
 
