@@ -13,7 +13,14 @@
 // whether a failure is fatal. There is no automatic retry — the verification
 // and password-reset flows both expose a user-driven resend/re-request path.
 
-import { verificationEmail, passwordResetEmail, twoFactorBypassEmail, organisationInvitationEmail } from "./email-templates.js"
+import {
+  verificationEmail,
+  passwordResetEmail,
+  twoFactorBypassEmail,
+  organisationInvitationEmail,
+  type UnderLicensedDetails,
+  underLicensedEmail,
+} from "./email-templates.js"
 
 const DEFAULT_API_URL = "https://send.api.mailtrap.io/api/send"
 const SEND_TIMEOUT_MS = 10000
@@ -199,4 +206,16 @@ export async function sendOrganisationInvitationEmail(env: Env, to: string, toke
     (link) => organisationInvitationEmail(link, organisationName),
     "Organisation Invitation"
   )
+}
+
+/** Tells an owner or billing member that a tier is under-licensed, linking to the organisation's page for the app. */
+export async function sendUnderLicensedEmail(
+  env: Env,
+  to: string,
+  details: UnderLicensedDetails & { org_uuid: string; app_uuid: string }
+): Promise<Envelope> {
+  const origin = appOrigin(env)
+  if (!origin) return { error: true, message: "Email delivery is not configured.", status: 500 }
+  const link = `${origin}/organisations/${encodeURIComponent(details.org_uuid)}/apps/${encodeURIComponent(details.app_uuid)}`
+  return sendEmail(env, { to, ...underLicensedEmail(link, details), category: "Under-licensed" })
 }

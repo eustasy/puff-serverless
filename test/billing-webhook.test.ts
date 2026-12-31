@@ -69,7 +69,7 @@ describe("subscription events against the stored subscription", () => {
     const { wrote, lines } = await send(db)
     expect(wrote).toHaveLength(1)
     expect(lines).toHaveLength(1)
-    expect(db.calls.some((c) => /DELETE FROM subscription_items/.test(c.text))).toBe(true)
+    expect(db.calls.some((c) => /UPDATE subscription_items/.test(c.text))).toBe(true)
   })
 
   it("ignores a late event from a subscription older than the stored one", async () => {
@@ -111,7 +111,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
     db.on(/FROM (subscriptions|billing_pricing)/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, { rows: [], rowCount: 1 })
-    db.on(/DELETE FROM subscription_items/, { rowCount: 0 })
+    db.on(/UPDATE subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
     const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.created"))
@@ -128,7 +128,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
     db.on(/FROM (subscriptions|billing_pricing)/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, { rows: [], rowCount: 1 })
-    db.on(/DELETE FROM subscription_items/, { rowCount: 0 })
+    db.on(/UPDATE subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
     const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.resumed"))
@@ -142,7 +142,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
     db.on(/FROM (subscriptions|billing_pricing)/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, { rows: [], rowCount: 1 })
-    db.on(/DELETE FROM subscription_items/, { rowCount: 0 })
+    db.on(/UPDATE subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
     const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.paused", { status: "paused" }))

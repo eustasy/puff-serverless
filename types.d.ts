@@ -356,7 +356,8 @@ declare global {
   interface SubscriptionItemRow {
     subscription_uuid: string
     tier: string
-    provider_item_id: string
+    /** Null until the provider has a line for the tier, with nothing accepted. */
+    provider_item_id: string | null
     accepted_quantity: number
     warned_at: Date | null
     warned_over: number

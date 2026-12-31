@@ -624,7 +624,7 @@ const LISTED_COLUMNS = `${SUBSCRIPTION_COLUMNS.split(", ")
   .map((column) => `s.${column}`)
   .join(", ")}, a.app_name,
   COALESCE((SELECT string_agg(i.tier || ' x ' || i.accepted_quantity::STRING, ', ' ORDER BY i.tier)
-              FROM subscription_items i WHERE i.subscription_uuid = s.subscription_uuid), '') AS lines`
+              FROM subscription_items i WHERE i.subscription_uuid = s.subscription_uuid AND i.accepted_quantity > 0), '') AS lines`
 
 export type ListedSubscriptionRow = SubscriptionRow & { app_name: string; lines: string }
 

@@ -80,6 +80,7 @@ export const EVENTS = {
   BILLING_SUBSCRIPTION_PAUSED: "billing.subscription.paused",
   BILLING_SUBSCRIPTION_RESUMED: "billing.subscription.resumed",
   BILLING_SUBSCRIPTION_UPDATED: "billing.subscription.updated",
+  BILLING_UNDER_LICENSED: "billing.under_licensed",
   BILLING_USAGE_RECORDED: "billing.usage.recorded",
 } as const
 
@@ -168,5 +169,6 @@ export const DEFAULT_SEVERITY: Record<EventType, HookSeverity> = {
   "billing.subscription.paused": "notice",
   "billing.subscription.resumed": "notice",
   "billing.subscription.updated": "notice",
+  "billing.under_licensed": "warning",
   "billing.usage.recorded": "debug",
 }

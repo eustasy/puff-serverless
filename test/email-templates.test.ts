@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest"
-import { verificationEmail, passwordResetEmail, twoFactorBypassEmail, organisationInvitationEmail } from "../src/email-templates.js"
+import {
+  verificationEmail,
+  passwordResetEmail,
+  twoFactorBypassEmail,
+  organisationInvitationEmail,
+  underLicensedEmail,
+} from "../src/email-templates.js"
 
 const LINK = "https://app.example/verify?token=abc123"
 
@@ -62,5 +68,28 @@ describe("HTML escaping", () => {
     expect(email.html).not.toContain('b="2"')
     // ...but the plain-text body keeps the raw link.
     expect(email.text).toContain(tricky)
+  })
+})
+
+describe("underLicensedEmail", () => {
+  const details = {
+    org_name: "Acme",
+    app_name: "<b>Demo</b>",
+    label: "Pro",
+    in_use: 13,
+    accepted: 10,
+    extra: { cents: 3000, currency: "usd", interval: "month" as const },
+  }
+
+  it("names the app, tier, both numbers and the extra cost, escaped", () => {
+    const email = underLicensedEmail(LINK, details)
+    for (const part of ["Acme", "<b>Demo</b>", "Pro", "13", "10", "$30.00 a month", LINK]) expect(email.text).toContain(part)
+    expect(email.html).toContain("&lt;b&gt;Demo&lt;/b&gt;")
+    expect(email.html).not.toContain("<b>Demo</b>")
+    expect(email.html).toContain("$30.00 a month")
+  })
+
+  it("leaves the cost out when it is not known", () => {
+    expect(underLicensedEmail(LINK, { ...details, extra: null }).text).not.toContain("would add")
   })
 })

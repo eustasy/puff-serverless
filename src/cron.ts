@@ -20,6 +20,8 @@
 //   * Work that needs Web Crypto, or that calls an external API, runs here.
 //     Currently: OAuth signing-key rotation.
 //
+//   "0 * * * *"  Hourly tick. Reconciles billing emails, then warns
+//                organisations that are under-licensed.
 //   "0 0 * * *"  Daily tick. Calls `maybeRotateSigningKey`, which rotates
 //                only once the active key is older than
 //                `OAUTH_KEY_ROTATION_INTERVAL_DAYS` (default 7) — so the
@@ -30,6 +32,8 @@ import { maybeRotateSigningKey } from "./oauth-keys-rotation.js"
 import { recomputeUsageRollups, syncUsageRollups } from "./usage.js"
 import { createStripeProvider } from "./billing-stripe.js"
 import { reconcileBillingEmails } from "./billing.js"
+import { checkAllShortfalls } from "./shortfalls.js"
+import { withOwnConnection } from "./utilities/own-connection.js"
 
 const HOURLY_CRON = "0 * * * *"
 
@@ -60,6 +64,7 @@ async function runScheduledWork(env: Env, cron: string): Promise<void> {
   // hourly branches stay disjoint — guard each on the exact expression.
   if (cron === HOURLY_CRON) {
     await runBillingEmailReconcile(env)
+    await runShortfallChecks(env)
     return
   }
 
@@ -105,6 +110,16 @@ async function runBillingEmailReconcile(env: Env): Promise<void> {
       console.error("Billing-email reconcile: error closing DB client:", endError)
     }
   }
+}
+
+/** Hourly: warns organisations that use more of an app than they pay for. Never throws. */
+async function runShortfallChecks(env: Env): Promise<void> {
+  if (!env.STRIPE_SECRET_KEY) return
+  await withOwnConnection(env, "Under-licensed checks", async (client) => {
+    const result = await checkAllShortfalls(client, env)
+    if (result.success) console.log(`Under-licensed checks: checked ${result.checked} subscriptions.`)
+    else console.error("Under-licensed checks failed:", result.message)
+  })
 }
 
 /**

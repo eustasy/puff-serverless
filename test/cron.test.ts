@@ -26,6 +26,7 @@ const deps = vi.hoisted(() => ({
   syncUsageRollups: vi.fn(),
   createStripeProvider: vi.fn(),
   reconcileBillingEmails: vi.fn(),
+  checkAllShortfalls: vi.fn(),
 }))
 
 vi.mock("../src/oauth-keys-rotation.js", () => ({ maybeRotateSigningKey: deps.maybeRotateSigningKey }))
@@ -35,6 +36,8 @@ vi.mock("../src/usage.js", () => ({
 }))
 vi.mock("../src/billing-stripe.js", () => ({ createStripeProvider: deps.createStripeProvider }))
 vi.mock("../src/billing.js", () => ({ reconcileBillingEmails: deps.reconcileBillingEmails }))
+
+vi.mock("../src/shortfalls.js", () => ({ checkAllShortfalls: deps.checkAllShortfalls }))
 
 const { runScheduledCleanup, scheduled } = await import("../src/cron.js")
 
@@ -70,13 +73,14 @@ beforeEach(() => {
   deps.syncUsageRollups.mockReset().mockResolvedValue({ success: true, synced: 0 })
   deps.createStripeProvider.mockReset().mockReturnValue({ name: "stripe" })
   deps.reconcileBillingEmails.mockReset().mockResolvedValue({ success: true, reconciled: 0 })
+  deps.checkAllShortfalls.mockReset().mockResolvedValue({ success: true, checked: 0 })
   // cron work logs progress/errors; keep test output quiet.
   vi.spyOn(console, "log").mockImplementation(() => {})
   vi.spyOn(console, "error").mockImplementation(() => {})
 })
 
 describe("scheduled dispatch", () => {
-  it("routes the hourly cron to billing-email reconcile only", async () => {
+  it("routes the hourly cron to billing-email reconcile and under-licensed checks only", async () => {
     await runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)
     expect(deps.reconcileBillingEmails).toHaveBeenCalledTimes(1)
     expect(deps.maybeRotateSigningKey).not.toHaveBeenCalled()
@@ -136,6 +140,24 @@ describe("runBillingEmailReconcile (hourly path)", () => {
   it("swallows an error thrown while closing the client", async () => {
     endMock.mockRejectedValue(new Error("close failed"))
     await expect(runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)).resolves.toBeUndefined()
+  })
+})
+
+describe("under-licensed checks (hourly path)", () => {
+  it("runs even when the billing-email reconcile fails", async () => {
+    deps.reconcileBillingEmails.mockRejectedValue(new Error("kaboom"))
+    deps.checkAllShortfalls.mockResolvedValue({ success: true, checked: 7 })
+    await runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining("checked 7 subscriptions"))
+  })
+
+  it("logs a failure, and is skipped when billing is not configured", async () => {
+    deps.checkAllShortfalls.mockResolvedValue({ error: true, message: "nope", status: 500 })
+    await runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Under-licensed checks failed"), "nope")
+    deps.checkAllShortfalls.mockClear()
+    await runScheduled(HYPERDRIVE, HOURLY_CRON)
+    expect(deps.checkAllShortfalls).not.toHaveBeenCalled()
   })
 })
 

@@ -75,7 +75,12 @@ export async function syncSubscriptionItems(
     tiers.push(tier)
     await saveItem(dbClient, subscription_uuid, { tier, provider_item_id: item.id, quantity: item.quantity })
   }
-  await dbClient.query("DELETE FROM subscription_items WHERE subscription_uuid = $1 AND NOT (tier = ANY($2))", [subscription_uuid, tiers])
+  // Kept with nothing accepted, not deleted, so that when the tier was last warned about is not lost.
+  await dbClient.query(
+    `UPDATE subscription_items SET provider_item_id = NULL, accepted_quantity = 0
+      WHERE subscription_uuid = $1 AND provider_item_id IS NOT NULL AND NOT (tier = ANY($2))`,
+    [subscription_uuid, tiers]
+  )
 }
 
 /** Why a quantity of a tier cannot be bought, or null when it can. */

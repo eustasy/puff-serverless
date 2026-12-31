@@ -47,7 +47,7 @@ export async function listTiers(dbClient: DbClient, app_uuid: string): Promise<E
 export async function isTierSubscribed(dbClient: DbClient, app_uuid: string, tier: string): Promise<boolean> {
   const { rows } = await dbClient.query(
     `SELECT 1 FROM subscription_items i JOIN subscriptions s ON s.subscription_uuid = i.subscription_uuid
-      WHERE s.app_uuid = $1 AND i.tier = $2 AND s.status NOT IN ('canceled', 'incomplete') LIMIT 1`,
+      WHERE s.app_uuid = $1 AND i.tier = $2 AND i.provider_item_id IS NOT NULL AND s.status NOT IN ('canceled', 'incomplete') LIMIT 1`,
     [app_uuid, tier]
   )
   return rows.length > 0

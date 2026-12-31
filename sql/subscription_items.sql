@@ -1,7 +1,7 @@
 CREATE TABLE public.subscription_items (
     subscription_uuid STRING NOT NULL,
     tier STRING NOT NULL,
-    provider_item_id STRING NOT NULL,
+    provider_item_id STRING NULL,
     accepted_quantity INT NOT NULL,
     warned_at TIMESTAMP NULL,
     warned_over INT NOT NULL DEFAULT 0,

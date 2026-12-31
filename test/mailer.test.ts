@@ -5,6 +5,7 @@ import {
   sendPasswordResetEmail,
   sendTwoFactorBypassEmail,
   sendOrganisationInvitationEmail,
+  sendUnderLicensedEmail,
 } from "../src/mailer.js"
 import { fakeEnv } from "./helpers/fake-env.js"
 
@@ -127,5 +128,29 @@ describe("templated senders", () => {
   it("returns 500 when APP_URL is unset", async () => {
     const env = fakeEnv({ MAILTRAP_TOKEN: "t", MAILTRAP_SENDER: "s@e.test" })
     expect(await sendOrganisationInvitationEmail(env, "a@b.test", "itok", "Acme")).toMatchObject({ error: true, status: 500 })
+  })
+})
+
+describe("sendUnderLicensedEmail", () => {
+  const details = {
+    org_uuid: "o 1",
+    org_name: "Acme",
+    app_uuid: "a1",
+    app_name: "Demo",
+    label: "Pro",
+    in_use: 13,
+    accepted: 10,
+    extra: null,
+  }
+
+  it("links to the app page", async () => {
+    const fetchMock = stubFetch(new Response("{}", { status: 200 }))
+    expect((await sendUnderLicensedEmail(configured, "own@x.example", details)).status).toBe(200)
+    expect(sentBody(fetchMock).text).toContain("https://app.example.com/organisations/o%201/apps/a1")
+  })
+
+  it("returns 500 when APP_URL is unset", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    expect((await sendUnderLicensedEmail(fakeEnv(), "own@x.example", details)).status).toBe(500)
   })
 })

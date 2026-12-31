@@ -217,7 +217,7 @@ describe("syncSubscriptionItems", () => {
     new FakeDb()
       .on(/FROM billing_pricing/, { rows })
       .on(/INSERT INTO subscription_items/, { rowCount: 1 })
-      .on(/DELETE FROM subscription_items/, { rowCount: 0 })
+      .on(/UPDATE subscription_items/, { rowCount: 0 })
 
   it("stores each line under the tier with that price and drops the rest", async () => {
     const db = dbWith(prices)
@@ -226,7 +226,7 @@ describe("syncSubscriptionItems", () => {
       ["s1", "basic", "si_basic", 40],
       ["s1", "pro", "si_pro", 13],
     ])
-    expect(issued(db, /DELETE/)[0]!.values).toEqual(["s1", ["basic", "pro"]])
+    expect(issued(db, /UPDATE subscription_items/)[0]!.values).toEqual(["s1", ["basic", "pro"]])
   })
 
   it("logs and skips a line with an unknown price", async () => {
