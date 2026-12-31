@@ -434,6 +434,16 @@ describe("quantities/read", () => {
     expect((await run(quantitiesRead.onRequestGet, { role: "admin", db: dbWith({ sub: null }) })).body).toContain("owner or billing")
   })
 
+  it("says an unused subscription is still being paid for, and offers to cancel it", async () => {
+    const empty = async (sub: object, role = "billing") =>
+      (await run(quantitiesRead.onRequestGet, { role, db: dbWith({ sub: { ...subscription(), ...sub }, listed: [] }) })).body
+    expect(await empty({})).toMatch(/still being billed[\s\S]*\/cancel"/)
+    expect(await empty({}, "admin")).toContain("still being billed")
+    expect(await empty({}, "admin")).not.toContain('/cancel"')
+    expect(await empty({ cancel_at: new Date("2027-01-31") })).not.toContain("still being billed")
+    expect((await run(quantitiesRead.onRequestGet)).body).not.toContain("still being billed")
+  })
+
   it("says what is missing before an organisation can subscribe", async () => {
     expect((await run(quantitiesRead.onRequestGet, { db: dbWith({ sub: null, listed: [] }) })).body).toContain("Choose who can use the app")
     expect((await run(quantitiesRead.onRequestGet, { db: dbWith({ sub: null, prices: [] }) })).body).toContain("not available to buy")

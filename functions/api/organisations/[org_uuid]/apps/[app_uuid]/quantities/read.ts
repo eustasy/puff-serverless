@@ -8,7 +8,7 @@ import { costOrNull, describeBands, formatMoney } from "../../../../../../../src
 import { quantitiesInUse } from "../../../../../../../src/seats.js"
 import { actionButton } from "../../../../../../../src/utilities/admin-apps.js"
 import { escapeHtml } from "../../../../../../../src/utilities/escape.js"
-import { costPer, orgApp, refuseReader } from "../../../../../../../src/utilities/org-apps.js"
+import { cancelButton, costPer, isLive, orgApp, refuseReader } from "../../../../../../../src/utilities/org-apps.js"
 import { htmlResponse, methodNotAllowed, resultNegative } from "../../../../../../../src/utilities/responses.js"
 
 const TARGET = "#app-quantities-message"
@@ -69,6 +69,10 @@ export const onRequestGet: Handler<"org_uuid" | "app_uuid"> = async (context) =>
   const people = `<p>${total} ${total === 1 ? "person has" : "people have"} ${subscription ? "access" : "been chosen"}.</p>`
   if (!subscription) return htmlResponse(`${subscribeForm(api, rows, pays, pricing.pricing.length > 0)}${people}${poolForms.join("")}`)
 
+  const unused =
+    total === 0 && isLive(subscription) && !subscription.cancel_at
+      ? `<p><strong>Nobody has access, but the subscription is still being billed.</strong></p>${pays ? cancelButton(subscription, app.app_name, TARGET) : ""}`
+      : ""
   const estimate = await estimateCharges(dbClient, app_uuid, org_uuid)
   if (!estimate.success) return resultNegative(estimate.message, estimate.status)
   const { currency } = estimate
@@ -88,7 +92,7 @@ export const onRequestGet: Handler<"org_uuid" | "app_uuid"> = async (context) =>
             .join("")}</tbody>
         </table>`
       : ""
-  return htmlResponse(`<table>
+  return htmlResponse(`${unused}<table>
       <thead><tr>
         <th scope="col">Tier</th><th scope="col">Used</th><th scope="col">Accepted</th><th scope="col">Cost</th><th scope="col">Status</th>
         ${pays ? '<th scope="col">Change what you pay for</th>' : ""}

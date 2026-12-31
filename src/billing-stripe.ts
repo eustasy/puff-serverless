@@ -60,7 +60,7 @@ export function encodeForm(data: Record<string, unknown>): string {
 
 async function stripeRequest(
   secret: string,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST",
   path: string,
   body?: Record<string, unknown>,
   idempotencyKey?: string
@@ -237,6 +237,8 @@ export function createStripeProvider(env: Env): BillingProvider {
   }
   const signingSecret = env.STRIPE_WEBHOOK_SIGNING_SECRET ?? ""
 
+  const readSubscription = (id: string) => stripeRequest(secret, "GET", `/v1/subscriptions/${encodeURIComponent(id)}`)
+
   const addInvoiceItem = async (target: Record<string, string>, charge: ProviderCharge): Promise<{ id: string }> => {
     const body = { ...target, amount: charge.amountCents, currency: charge.currency, description: charge.description }
     const raw = await stripeRequest(secret, "POST", "/v1/invoiceitems", body, charge.idempotencyKey)
@@ -272,14 +274,13 @@ export function createStripeProvider(env: Env): BillingProvider {
       return mapStripeSubscription(raw)
     },
 
-    async cancelSubscription(providerSubscriptionId, input): Promise<ProviderSubscription> {
-      const encoded = encodeURIComponent(providerSubscriptionId)
-      const raw = input.immediately
-        ? await stripeRequest(secret, "DELETE", `/v1/subscriptions/${encoded}`)
-        : await stripeRequest(secret, "POST", `/v1/subscriptions/${encoded}`, {
-            cancel_at_period_end: true,
-          })
-      return mapStripeSubscription(raw)
+    async getSubscription(providerSubscriptionId): Promise<ProviderSubscription> {
+      return mapStripeSubscription(await readSubscription(providerSubscriptionId))
+    },
+
+    async cancelSubscription(providerSubscriptionId): Promise<ProviderSubscription> {
+      const path = `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`
+      return mapStripeSubscription(await stripeRequest(secret, "POST", path, { cancel_at_period_end: true }))
     },
 
     async createCheckoutSession(input): Promise<ProviderCheckoutSession> {
@@ -328,6 +329,8 @@ export function createStripeProvider(env: Env): BillingProvider {
     },
 
     async createInvoice(input): Promise<{ id: string; itemIds: string[] }> {
+      // Checkout saves the card on the subscription. An invoice of its own would only try the customer's default.
+      const { default_payment_method } = await readSubscription(input.subscriptionId)
       // Each charge names the draft, so nothing depends on which pending items Stripe would pick up.
       const draft = await stripeRequest(
         secret,
@@ -336,6 +339,7 @@ export function createStripeProvider(env: Env): BillingProvider {
         {
           customer: input.customerId,
           currency: input.charges[0]?.currency,
+          default_payment_method,
           auto_advance: false,
           pending_invoice_items_behavior: "exclude",
         },

@@ -85,11 +85,14 @@ async function readStanding(dbClient: DbClient, app_uuid: string, org_uuid: stri
 
 const floorTo3 = (value: bigint): bigint => value - (value % (ONE / 1000n))
 
-/** The largest quantity costing no more than `cents`. */
+/** Far more than any app will report. */
+const MOST = ONE * 10n ** 18n
+
+/** The largest quantity costing no more than `cents`, up to {@link MOST}. */
 function affordable(meter: AppMeterRow, cents: bigint): bigint {
   const fits = (quantity: bigint) => meterCostExact(meter, quantity) <= cents
   let high = ONE
-  while (fits(high)) high *= 2n
+  while (high < MOST && fits(high)) high *= 2n
   let low = 0n
   while (high - low > 1n) {
     const middle = (low + high) / 2n

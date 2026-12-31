@@ -221,19 +221,16 @@ describe("provider REST methods (fetch)", () => {
     expect(body.has("items[0][id]")).toBe(false)
   })
 
-  it("cancels immediately via DELETE", async () => {
-    const calls = stubStripe([{ json: { id: "sub_1", status: "canceled" } }])
-    const provider = createStripeProvider(STRIPE_ENV)
-    const sub = await provider.cancelSubscription("sub_1", { immediately: true })
-    expect(sub.status).toBe("canceled")
-    expect(calls[0].init.method).toBe("DELETE")
+  it("reads a subscription", async () => {
+    const calls = stubStripe([{ json: { id: "sub_1", status: "past_due" } }])
+    expect(await createStripeProvider(STRIPE_ENV).getSubscription("sub_1")).toMatchObject({ id: "sub_1", status: "past_due" })
     expect(calls[0].url).toBe("https://api.stripe.com/v1/subscriptions/sub_1")
   })
 
   it("cancels at period end via POST", async () => {
     const calls = stubStripe([{ json: { id: "sub_1", status: "active" } }])
     const provider = createStripeProvider(STRIPE_ENV)
-    await provider.cancelSubscription("sub_1", { immediately: false })
+    await provider.cancelSubscription("sub_1")
     expect(calls[0].init.method).toBe("POST")
     expect(new URLSearchParams(calls[0].init.body as string).get("cancel_at_period_end")).toBe("true")
   })
@@ -299,12 +296,13 @@ describe("provider REST methods (fetch)", () => {
   })
 
   it("invoices charges by name on a draft, and collects only once all are on it", async () => {
-    const calls = stubStripe([{ json: { id: "in_1" } }, { json: { id: "ii_1" } }, { json: { id: "ii_2" } }, { json: {} }])
+    const card = { json: { id: "sub_1", default_payment_method: "pm_1" } }
+    const calls = stubStripe([card, { json: { id: "in_1" } }, { json: { id: "ii_1" } }, { json: { id: "ii_2" } }, { json: {} }])
     const provider = createStripeProvider(STRIPE_ENV)
     const charges = [charge, { ...charge, idempotencyKey: "k2" }]
-    const result = await provider.createInvoice({ customerId: "cus_1", idempotencyKey: "inv", charges })
+    const result = await provider.createInvoice({ customerId: "cus_1", subscriptionId: "sub_1", idempotencyKey: "inv", charges })
     expect(result).toEqual({ id: "in_1", itemIds: ["ii_1", "ii_2"] })
-    const sent = sentTo(calls)
+    const sent = sentTo(calls.slice(1))
     expect(sent.map(({ path, key }) => [path, key])).toEqual([
       ["invoices", "inv"],
       ["invoiceitems", "k1"],
@@ -314,6 +312,7 @@ describe("provider REST methods (fetch)", () => {
     expect(sent[0]!.body).toMatchObject({
       customer: "cus_1",
       currency: "usd",
+      default_payment_method: "pm_1", // Checkout saves the card on the subscription, not the customer.
       auto_advance: "false",
       pending_invoice_items_behavior: "exclude",
     })

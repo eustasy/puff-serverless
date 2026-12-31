@@ -6,22 +6,14 @@ import { emitFromContext } from "../../../../../../../src/hooks/dispatch.js"
 import { EVENTS } from "../../../../../../../src/hooks/events.js"
 
 /**
- * Cancels a subscription. Validates that the subscription belongs to this
+ * Cancels a subscription at the end of the current billing period. Validates that the subscription belongs to this
  * organisation before mutating — prevents cross-org mutation.
- *
- * Form fields:
- *   immediately — optional; pass "true" to cancel immediately rather than at
- *                 the end of the current billing period.
  */
 export const onRequestPost: Handler<"org_uuid" | "subscription_uuid"> = async (context) => {
   const orgRoles = context.data.orgRoles ?? []
   if (!can(orgRoles, "org:billing:write")) {
     return resultNegative("You do not have permission to manage billing.", 403)
   }
-
-  const formData = await context.request.formData()
-  const immediatelyRaw = formData.get("immediately")
-  const immediately = immediatelyRaw === "true"
 
   const dbClient = context.data.dbClient!
   const org_uuid = String(context.params.org_uuid)
@@ -47,10 +39,7 @@ export const onRequestPost: Handler<"org_uuid" | "subscription_uuid"> = async (c
     return resultNegative("Billing is not configured.", 500)
   }
 
-  const result = await cancelSubscription(dbClient, provider, {
-    subscription_uuid,
-    immediately,
-  })
+  const result = await cancelSubscription(dbClient, provider, { subscription_uuid })
   if (result.error) {
     return resultNegative("Could not cancel subscription.", result.status)
   }
@@ -61,14 +50,10 @@ export const onRequestPost: Handler<"org_uuid" | "subscription_uuid"> = async (c
   await emitFromContext(context, {
     event_type: EVENTS.BILLING_SUBSCRIPTION_CANCELED,
     target_org_uuid: org_uuid,
-    event_metadata: { subscription_uuid, immediately },
+    event_metadata: { subscription_uuid },
   })
 
-  return resultPositive(
-    immediately ? "Subscription cancelled immediately." : "Subscription will cancel at the end of the current billing period.",
-    200,
-    { "HX-Trigger": "billingChanged" }
-  )
+  return resultPositive("Subscription will cancel at the end of the current billing period.", 200, { "HX-Trigger": "billingChanged" })
 }
 
 export const onRequest: Handler = async () => methodNotAllowed("POST")

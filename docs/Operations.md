@@ -351,6 +351,8 @@ ORDER BY created_at DESC;
 
 ### Webhook idempotency and replay
 
+The webhook needs both `STRIPE_WEBHOOK_SIGNING_SECRET` and `STRIPE_SECRET_KEY`, and answers 503 without them.
+
 `POST /api/billing/webhook` verifies the Stripe `stripe-signature` header (WebCrypto HMAC-SHA256, constant-time comparison) before doing any DB work. Stripe retries a failed delivery for up to three days with the same event `id`.
 
 Replay safety is enforced by the `billing_webhook_events` table: each event is recorded once under the composite PK `(provider, provider_event_id)`. The dedup `INSERT … ON CONFLICT DO NOTHING` and the state-change query run inside one transaction. A replay sees `rowCount = 0` on the dedup insert, rolls back via a `Rollback` sentinel, and returns 200 to stop further retries. A processing failure also rolls back the dedup row so the provider's next retry is honoured rather than silently dropped.

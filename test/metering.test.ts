@@ -353,6 +353,7 @@ describe("chargeCompletedMonths: sending charges", () => {
     expect(provider.createInvoiceItem).not.toHaveBeenCalled()
     expect(provider.createInvoice).toHaveBeenCalledTimes(1)
     expect(provider.createInvoice).toHaveBeenCalledWith({
+      subscriptionId: "sub_1",
       customerId: "cus_1",
       idempotencyKey: "usage-invoice:o1:a1:2027-01-01:sub_1",
       charges: [
@@ -397,4 +398,26 @@ describe("estimateCharges", () => {
     expect(await estimateCharges(chargeDb({ subs: [] }).client, "a1", "o1")).toMatchObject({ success: true, charges: [] })
     expect((await estimateCharges(broken().client, "a1", "o1")).status).toBe(500)
   })
+})
+
+describe("a free block", () => {
+  it("is refused", async () => {
+    const free = {
+      metric: "gb",
+      label: "GB",
+      unit: "GB",
+      meter_type: "level",
+      unit_cents: "20",
+      block_size: "10",
+      block_cents: "0",
+      trial_allowance: "",
+    }
+    expect(await setMeter(new FakeDb().client, "a1", free)).toMatchObject({ success: false, status: 400 })
+  })
+})
+
+it("invoices at once when a cancellation is already booked, as there may be no next invoice", async () => {
+  const db = new FakeDb().on(/./, { rows: [] })
+  await chargeCompletedMonths(db.client, {} as never)
+  expect(db.calls.find((c) => /AS invoice_now/.test(c.text))!.text).toMatch(/cancel_at IS NOT NULL/)
 })

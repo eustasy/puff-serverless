@@ -256,6 +256,8 @@ org subscribe → startSubscriptionCheckout → Stripe-hosted checkout
 
 Provider events feed back via `POST /api/billing/webhook`. The webhook handler (`src/billing-webhook.ts`) processes `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.finalized`, `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`, and `invoice.voided`. Each event is recorded once in `billing_webhook_events` on a `(provider, provider_event_id)` unique key; the dedup insert and the state-change query run in one transaction so a replay rolls back harmlessly to a 200 ack, and a processing failure also rolls back the dedup row so the provider's retry is honoured.
 
+Subscription events can arrive late or out of order, so the handler reads the current subscription from Stripe and stores that, not what the event says.
+
 Metadata (`org_uuid`, `app_uuid`) is set on `subscription_data` at checkout time so the created subscription carries the context the webhook handler needs to upsert the local `subscriptions` row. A subscription has one line per tier. `syncSubscriptionItems` matches lines to tiers by Stripe price ID and stores each quantity in `subscription_items` as the accepted quantity.
 
 ### Source-of-truth split

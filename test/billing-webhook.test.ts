@@ -1,6 +1,16 @@
 import { describe, it, expect, vi } from "vitest"
 import { handleStripeWebhookEvent, type StripeEvent } from "../src/billing-webhook.js"
+import { mapStripeSubscription } from "../src/billing-stripe.js"
 import { FakeDb } from "./helpers/fake-db.js"
+
+/** Delivers an event. The provider says the same as the event unless `current` is given. */
+const deliver = (db: DbClient, ctx: null, event: StripeEvent, current?: Record<string, unknown> | Error) =>
+  handleStripeWebhookEvent(db, ctx, event, {
+    getSubscription: async () => {
+      if (current instanceof Error) throw current
+      return mapStripeSubscription(current ?? event.data?.object ?? {})
+    },
+  })
 
 const PERIOD_START = 1_746_057_600 // 2025-05-01 unix
 const PERIOD_END = 1_748_736_000
@@ -60,11 +70,11 @@ describe("subscription events against the stored subscription", () => {
       .on(/SELECT currency FROM billing_pricing/, { rows: [{ currency: "usd" }] })
       .on(/INSERT INTO subscriptions/, { rowCount: 1 })
       .on(/FROM billing_pricing/, { rows: [{ tier: "pro", provider_price_id: "price_pro" }] })
-      .on(/(INSERT INTO|DELETE FROM) subscription_items/, { rowCount: 1 })
+      .on(/(INSERT INTO|DELETE FROM|UPDATE) subscription_items/, { rowCount: 1 })
       .on(/INSERT INTO audit_events/, { rowCount: 1 })
   const send = async (db: FakeDb, over = {}) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {})
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.updated", { items, ...over }))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.updated", { items, ...over }))
     const logged = log.mock.calls.flat().map(String).join(" ")
     log.mockRestore()
     const wrote = db.calls.filter((c) => /INSERT INTO subscriptions/.test(c.text))
@@ -76,6 +86,31 @@ describe("subscription events against the stored subscription", () => {
     const { wrote, lines } = await send(dbWith({ provider_subscription_id: "sub_ext", status: "active" }))
     expect(wrote[0]!.values[0]).toBe("s1")
     expect(lines[0]!.values).toEqual(["s1", "pro", "si_1", 12])
+  })
+
+  it("stores what the provider says now, not what a late event says", async () => {
+    const db = dbWith({ provider_subscription_id: "sub_ext", status: "active" })
+    const late = subscriptionEvent("customer.subscription.created", { items, status: "incomplete" })
+    const current = { ...late.data!.object, status: "active", items: { data: [{ ...items.data[0], quantity: 13 }] } }
+    expect(await deliver(db.client, null, late, current)).toEqual({ status: 200 })
+    expect(db.calls.find((c) => /INSERT INTO subscriptions/.test(c.text))!.values).toContain("active")
+    expect(db.calls.find((c) => /INSERT INTO subscription_items/.test(c.text))!.values).toEqual(["s1", "pro", "si_1", 13])
+  })
+
+  it("does not store an ended subscription as live when its end was delivered first", async () => {
+    const db = dbWith()
+    const late = subscriptionEvent("customer.subscription.updated", { items })
+    await deliver(db.client, null, late, { ...late.data!.object, status: "canceled" })
+    expect(db.calls.find((c) => /INSERT INTO subscriptions/.test(c.text))!.values).toContain("canceled")
+  })
+
+  it("stores nothing and asks for a retry when the provider cannot be read", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    const db = dbWith({ provider_subscription_id: "sub_ext", status: "active" })
+    const event = subscriptionEvent("customer.subscription.updated", { items })
+    expect(await deliver(db.client, null, event, new Error("stripe down"))).toEqual({ status: 500 })
+    expect(db.calls.some((c) => /INSERT INTO subscriptions/.test(c.text))).toBe(false)
+    log.mockRestore()
   })
 
   it("stores a first subscription with its lines", async () => {
@@ -126,7 +161,7 @@ describe("subscription events against the stored subscription", () => {
 describe("handleStripeWebhookEvent", () => {
   it("returns 400 for a malformed event with no id/type", async () => {
     const db = new FakeDb()
-    const result = await handleStripeWebhookEvent(db.client, null, {
+    const result = await deliver(db.client, null, {
       data: { object: {} },
     })
     expect(result).toEqual({ status: 400 })
@@ -136,7 +171,7 @@ describe("handleStripeWebhookEvent", () => {
     const db = new FakeDb()
     // Dedup insert hits the unique constraint -> rowCount 0 -> already handled.
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 0 })
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.updated"))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.updated"))
     expect(result).toEqual({ status: 200 })
     // No subscription upsert should have been attempted.
     expect(db.calls.some((c) => /INSERT INTO subscriptions/.test(c.text))).toBe(false)
@@ -150,7 +185,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/UPDATE subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.created"))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.created"))
     expect(result).toEqual({ status: 200 })
 
     const audit = db.calls.find((c) => /INSERT INTO audit_events/.test(c.text))
@@ -167,7 +202,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/UPDATE subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.resumed"))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.resumed"))
     expect(result).toEqual({ status: 200 })
     const audit = db.calls.find((c) => /INSERT INTO audit_events/.test(c.text))
     expect(audit?.values[1]).toBe("billing.subscription.resumed")
@@ -181,7 +216,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/UPDATE subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.paused", { status: "paused" }))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.paused", { status: "paused" }))
     expect(result).toEqual({ status: 200 })
     const audit = db.calls.find((c) => /INSERT INTO audit_events/.test(c.text))
     expect(audit?.values[1]).toBe("billing.subscription.paused")
@@ -190,7 +225,7 @@ describe("handleStripeWebhookEvent", () => {
   it("skips a subscription event missing org/app metadata", async () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.updated", { metadata: {} }))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.updated", { metadata: {} }))
     expect(result).toEqual({ status: 200 })
     expect(db.calls.some((c) => /INSERT INTO subscriptions/.test(c.text))).toBe(false)
   })
@@ -220,7 +255,7 @@ describe("handleStripeWebhookEvent", () => {
         },
       },
     }
-    const result = await handleStripeWebhookEvent(db.client, null, event)
+    const result = await deliver(db.client, null, event)
     expect(result).toEqual({ status: 200 })
 
     const audit = db.calls.find((c) => /INSERT INTO audit_events/.test(c.text))
@@ -249,7 +284,7 @@ describe("handleStripeWebhookEvent", () => {
         },
       },
     }
-    const result = await handleStripeWebhookEvent(db.client, null, event)
+    const result = await deliver(db.client, null, event)
     expect(result).toEqual({ status: 200 })
     // subscription_uuid (3rd insert column) should be null for a one-off.
     const insert = db.calls.find((c) => /INSERT INTO invoices/.test(c.text))
@@ -265,7 +300,7 @@ describe("handleStripeWebhookEvent", () => {
       type: "invoice.paid",
       data: { object: { id: "in_orphan", subscription: "sub_unknown" } },
     }
-    const result = await handleStripeWebhookEvent(db.client, null, event)
+    const result = await deliver(db.client, null, event)
     expect(result).toEqual({ status: 200 })
     expect(db.calls.some((c) => /INSERT INTO invoices/.test(c.text))).toBe(false)
   })
@@ -275,7 +310,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
     db.on(/FROM subscriptions/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, new Error("boom"))
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.created"))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.created"))
     expect(result).toEqual({ status: 500 })
   })
 
@@ -284,11 +319,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/INSERT INTO billing_webhook_events/, { rowCount: 1 })
     db.on(/UPDATE subscriptions/, { rows: [{ org_uuid: "org-1", app_uuid: "app-1" }] })
     db.on(/INSERT INTO audit_events/, { rowCount: 1 })
-    const result = await handleStripeWebhookEvent(
-      db.client,
-      null,
-      subscriptionEvent("customer.subscription.deleted", { canceled_at: PERIOD_END })
-    )
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.deleted", { canceled_at: PERIOD_END }))
     expect(result).toEqual({ status: 200 })
     const audit = db.calls.find((c) => /INSERT INTO audit_events/.test(c.text))
     expect(audit?.values[1]).toBe("billing.subscription.canceled")
@@ -300,7 +331,7 @@ describe("handleStripeWebhookEvent", () => {
     db.on(/INSERT INTO billing_webhook_events/, { rowCount: 1 })
     db.on(/UPDATE subscriptions/, { rows: [] }) // no local row matched
     db.on(/INSERT INTO audit_events/, { rowCount: 1 })
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.deleted"))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.deleted"))
     expect(result).toEqual({ status: 200 })
     const audit = db.calls.find((c) => /INSERT INTO audit_events/.test(c.text))
     expect(audit?.values[8]).toBe("org-1") // from metadata fallback
@@ -309,7 +340,7 @@ describe("handleStripeWebhookEvent", () => {
   it("ignores a subscription.deleted event with no subscription id", async () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rowCount: 1 })
-    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.deleted", { id: undefined }))
+    const result = await deliver(db.client, null, subscriptionEvent("customer.subscription.deleted", { id: undefined }))
     expect(result).toEqual({ status: 200 })
     expect(db.calls.some((c) => /UPDATE subscriptions/.test(c.text))).toBe(false)
   })
@@ -332,7 +363,7 @@ describe("handleStripeWebhookEvent", () => {
         type,
         data: { object: { id: "in_ext", status: "open", total: 1000, currency: "usd", subscription: "sub_ext", ...over } },
       }
-      const result = await handleStripeWebhookEvent(db.client, null, event)
+      const result = await deliver(db.client, null, event)
       expect(result, type).toEqual({ status: 200 })
       const audit = db.calls.find((c) => /INSERT INTO audit_events/.test(c.text))
       expect(audit?.values[1], type).toBe(expected)
@@ -343,7 +374,7 @@ describe("handleStripeWebhookEvent", () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rowCount: 1 })
     const event: StripeEvent = { id: "evt_x", type: "customer.created", data: { object: { id: "cus_1" } } }
-    const result = await handleStripeWebhookEvent(db.client, null, event)
+    const result = await deliver(db.client, null, event)
     expect(result).toEqual({ status: 200 })
     // Recorded for dedup, but no subscription/invoice writes.
     expect(db.calls.some((c) => /INSERT INTO (subscriptions|invoices)/.test(c.text))).toBe(false)
@@ -353,7 +384,7 @@ describe("handleStripeWebhookEvent", () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rowCount: 1 })
     const event: StripeEvent = { id: "evt_noid", type: "invoice.paid", data: { object: { subscription: "sub_ext" } } }
-    const result = await handleStripeWebhookEvent(db.client, null, event)
+    const result = await deliver(db.client, null, event)
     expect(result).toEqual({ status: 200 })
     expect(db.calls.some((c) => /INSERT INTO invoices/.test(c.text))).toBe(false)
   })

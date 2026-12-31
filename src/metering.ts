@@ -201,7 +201,9 @@ function meterProblem(input: MeterInput): string | null {
   if (input.trial_allowance && !DECIMAL.test(input.trial_allowance)) return "The trial allowance must be blank or a number."
   if (!input.block_size && !input.block_cents) return null
   if (!DECIMAL.test(input.block_size) || Number(input.block_size) === 0) return "The block size must be a number above 0."
-  if (!/^\d{1,12}$/.test(input.block_cents)) return "The block price must be a whole number of cents."
+  if (!/^\d{1,12}$/.test(input.block_cents) || Number(input.block_cents) === 0) {
+    return "The block price must be a whole number of cents above 0."
+  }
   const single = toScaled(input.block_size) * toScaled(input.unit_cents)
   if (BigInt(input.block_cents) * ONE * ONE >= single) return "A block must cost less than the same number of single units."
   return null
@@ -377,7 +379,7 @@ interface PendingCharge {
   currency: string
   description: string
   provider_customer_id: string
-  /** The subscription has ended, or its next invoice may be a year away. */
+  /** The subscription has ended or is about to, or its next invoice may be a year away. */
   invoice_now: boolean
 }
 
@@ -389,7 +391,7 @@ async function sendCharges(dbClient: DbClient, provider: BillingProvider): Promi
   const { rows } = await dbClient.query(
     `SELECT c.org_uuid, c.app_uuid, c.metric, c.charge_month::STRING AS charge_month, c.provider_subscription_id, c.amount_cents,
             c.currency, c.description, bc.provider_customer_id,
-            (s.status IS NULL OR s.status = 'canceled'
+            (s.status IS NULL OR s.status = 'canceled' OR s.cancel_at IS NOT NULL
               OR EXISTS (SELECT 1 FROM billing_pricing p WHERE p.app_uuid = c.app_uuid AND p.billing_interval = 'year')) AS invoice_now
        FROM usage_charges c
        JOIN billing_customers bc ON bc.org_uuid = c.org_uuid
@@ -421,7 +423,12 @@ async function sendCharges(dbClient: DbClient, provider: BillingProvider): Promi
     const { provider_customer_id: customerId, provider_subscription_id: subscriptionId, invoice_now } = charges[0]!
     try {
       if (invoice_now) {
-        const invoice = await provider.createInvoice({ customerId, idempotencyKey: `usage-invoice:${key}`, charges: charges.map(asSent) })
+        const invoice = await provider.createInvoice({
+          customerId,
+          subscriptionId,
+          idempotencyKey: `usage-invoice:${key}`,
+          charges: charges.map(asSent),
+        })
         for (const [index, charge] of charges.entries()) await markSent(charge, invoice.itemIds[index])
       } else {
         for (const charge of charges) {

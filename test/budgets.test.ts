@@ -303,3 +303,8 @@ describe("sendBudgetWarnings", () => {
     expect((await sendAllBudgetWarnings(broken().client, env)).status).toBe(500)
   })
 })
+
+it("finishes even if a block costs nothing", async () => {
+  const free = { ...storage, block_size: "1000", block_cents: 0 }
+  expect(await stateOf({ meters: [free], budget: { limit_cents: 6000 }, use: { storage_gb: "1" } })).toMatchObject({ state: "ok" })
+})

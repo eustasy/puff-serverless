@@ -18,11 +18,13 @@ import { emit } from "./hooks/dispatch.js"
 import { EVENTS, type EventType } from "./hooks/events.js"
 import type { EmitContext } from "./hooks/types.js"
 import { syncSubscriptionItems } from "./app-subscriptions.js"
-import { isClosedSubscription, type ProviderSubscription } from "./billing.js"
+import { type BillingProvider, isClosedSubscription, type ProviderSubscription } from "./billing.js"
 import { mapStripeSubscription } from "./billing-stripe.js"
 import { readMeteredSubscription, settleMonths } from "./metering.js"
 
 const PROVIDER = "stripe"
+
+type SubscriptionReader = Pick<BillingProvider, "getSubscription">
 
 export interface StripeEvent {
   id?: string
@@ -51,7 +53,8 @@ function str(value: unknown): string | null {
 export async function handleStripeWebhookEvent(
   dbClient: DbClient,
   ctx: EmitContext | null,
-  event: StripeEvent
+  event: StripeEvent,
+  provider: SubscriptionReader
 ): Promise<{ status: number }> {
   const eventId = str(event.id)
   const eventType = str(event.type)
@@ -73,7 +76,7 @@ export async function handleStripeWebhookEvent(
         throw new Rollback({ status: 200 })
       }
 
-      await dispatchEvent(dbClient, ctx, eventType, object)
+      await dispatchEvent(dbClient, ctx, eventType, object, provider)
       return { status: 200 }
     })
   } catch (error) {
@@ -86,14 +89,15 @@ async function dispatchEvent(
   dbClient: DbClient,
   ctx: EmitContext | null,
   eventType: string,
-  object: Record<string, unknown>
+  object: Record<string, unknown>,
+  provider: SubscriptionReader
 ): Promise<void> {
   switch (eventType) {
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.paused":
     case "customer.subscription.resumed":
-      await syncSubscription(dbClient, ctx, object, eventType)
+      await syncSubscription(dbClient, ctx, object, eventType, provider)
       break
     case "customer.subscription.deleted":
       await cancelSubscription(dbClient, ctx, object)
@@ -160,7 +164,8 @@ async function syncSubscription(
   dbClient: DbClient,
   ctx: EmitContext | null,
   object: Record<string, unknown>,
-  eventType: string
+  eventType: string,
+  provider: SubscriptionReader
 ): Promise<void> {
   const meta = metadataOf(object)
   const org_uuid = str(meta.org_uuid)
@@ -169,14 +174,15 @@ async function syncSubscription(
     console.error(`syncSubscription: subscription ${String(object.id)} is missing org_uuid/app_uuid metadata; skipping.`)
     return
   }
-  const sub = mapStripeSubscription(object)
-
   const { rows } = await dbClient.query(
     `SELECT subscription_uuid, provider_subscription_id, status, created_at FROM subscriptions
       WHERE org_uuid = $1 AND app_uuid = $2 FOR UPDATE`,
     [org_uuid, app_uuid]
   )
   const stored = rows[0] as StoredSubscription | undefined
+  // Events can arrive late and out of order, so the event says only that something
+  // changed. Read after locking the row, so that the last to store has the newest.
+  const sub = await provider.getSubscription(String(object.id))
   if (!shouldStore(stored, sub)) return
   const subscription_uuid = stored?.subscription_uuid ?? crypto.randomUUID()
   if (stored && stored.provider_subscription_id !== sub.id) {

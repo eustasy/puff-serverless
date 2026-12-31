@@ -110,7 +110,10 @@ export interface BillingProvider {
     input: { itemId: string | null; priceId: string; quantity: number; prorationBehavior: ProrationBehavior }
   ): Promise<ProviderSubscription>
 
-  cancelSubscription(providerSubscriptionId: string, input: { immediately: boolean }): Promise<ProviderSubscription>
+  getSubscription(providerSubscriptionId: string): Promise<ProviderSubscription>
+
+  /** Cancels at the end of the current period. */
+  cancelSubscription(providerSubscriptionId: string): Promise<ProviderSubscription>
 
   createCheckoutSession(input: {
     customerId: string
@@ -135,10 +138,12 @@ export interface BillingProvider {
 
   /**
    * Invoices amounts on their own, now. Nothing else the customer owes is
-   * included. Safe to repeat: the customer is not charged until the last step.
+   * included. The subscription's payment method pays. Safe to repeat: the
+   * customer is not charged until the last step.
    */
   createInvoice(input: {
     customerId: string
+    subscriptionId: string
     idempotencyKey: string
     charges: ProviderCharge[]
   }): Promise<{ id: string; itemIds: string[] }>
@@ -328,7 +333,11 @@ export async function setPricing(
         const message = "All of an app's prices must use the same currency and billing interval."
         throw new Rollback<Envelope>({ success: false, message, status: 409 })
       }
-      // Subscription lines are matched to tiers by price ID, so a line would lose its tier.
+      // Subscription lines are matched to tiers by price ID, so tiers cannot share one, and replacing one loses its lines.
+      if (others.some((row) => row.provider_price_id === input.provider_price_id)) {
+        const message = "Another tier already uses that Stripe price. Create a separate price for this tier."
+        throw new Rollback<Envelope>({ success: false, message, status: 409 })
+      }
       const replaced = prices.some((row) => row.tier === input.tier && row.provider_price_id !== input.provider_price_id)
       if (replaced && (await isTierSubscribed(dbClient, app_uuid, input.tier))) {
         const message = "A current subscription uses this tier's price, so it cannot be replaced. Add a new tier instead."
@@ -722,14 +731,13 @@ export async function getSubscriptionForApp(
 }
 
 /**
- * Cancels a subscription, immediately or at period end. Immediate cancellation
- * flips `status` to `canceled` now; end-of-period leaves it active with
- * `cancel_at` set and lets the webhook flip the status when the period closes.
+ * Cancels a subscription at the end of the period already paid for. It stays
+ * active with `cancel_at` set until the webhook says it has ended.
  */
 export async function cancelSubscription(
   dbClient: DbClient,
   provider: BillingProvider,
-  input: { subscription_uuid: string; immediately: boolean }
+  input: { subscription_uuid: string }
 ): Promise<Envelope<{ subscription: SubscriptionRow }>> {
   try {
     const current = await getSubscription(dbClient, input.subscription_uuid)
@@ -741,9 +749,7 @@ export async function cancelSubscription(
 
     let sub: ProviderSubscription
     try {
-      sub = await provider.cancelSubscription(row.provider_subscription_id, {
-        immediately: input.immediately,
-      })
+      sub = await provider.cancelSubscription(row.provider_subscription_id)
     } catch (error) {
       return providerError("cancelSubscription", error)
     }
