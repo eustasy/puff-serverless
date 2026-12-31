@@ -14,7 +14,8 @@ does not match the access it has given.
 
 - An organisation can see the available apps with their tiers and prices, subscribe, cancel, and subscribe again.
 - An organisation can give an app to groups, teams and individual people, choosing a tier for each.
-- Seats are billed like usage: there is no limit to buy first, and the bill follows who has access.
+- Seats are billed like usage. Billing admins agree a number of seats for each tier; going over it is allowed and billed, and they are
+  warned.
 - A price is either per seat or for the whole organisation.
 - Every sign-in and token refresh checks the subscription and the access list.
 
@@ -23,7 +24,7 @@ does not match the access it has given.
 - Custom groups. Teams already cover this.
 - A page for fine-grained app permissions (`perm:*`). The endpoints stay as they are. A permission granted to a person in one organisation
   still applies in their others.
-- Spending limits, payment warning emails, and the Phase 11 redesign.
+- Hard limits that refuse access, failed-payment and renewal emails, and the Phase 11 redesign.
 - Restricting free (`none`) apps. They stay open to anyone.
 
 ## Approaches
@@ -73,6 +74,20 @@ Each price has a unit: `seat` or `org`. The unit cannot change while a live subs
 - Usage apps have one tier per organisation. Usage is reported for the whole organisation, so two tiers would both charge for all of it.
 - An app's prices must share a currency and billing interval, so that they fit on one subscription.
 
+## Agreed seats and warnings
+
+Each per-seat tier on a subscription has an **agreed number of seats**, set by an owner or billing member (`org:billing:write`). For
+floating apps it is the agreed pool size. It starts as the number in use at checkout. Whole-organisation and metered prices have none.
+
+- Anyone who can give access or add people to a team can go over it. Nobody is refused, and the extra seats are billed.
+- Going over warns everyone in the organisation with the owner or billing role, by email and with a notice on the app and billing pages.
+- The warning names the app and tier, the agreed and actual numbers, the extra cost, and who made the change. It links to the app page,
+  where they can agree the higher number or remove access.
+- One email is sent when a tier first goes over, then at most one a day while the number keeps rising. The notice stays until the tier is
+  back within the agreed number.
+- A failed email never blocks the change. The hourly job sends any warning that is still due.
+- Raising or lowering the agreed number does not change the bill, which always follows actual use.
+
 ## Keeping the bill in step
 
 The number of people on each tier can change without anyone opening the app page, for example when someone joins a listed team. So
@@ -83,7 +98,7 @@ quantities are always worked out from the current access list, never adjusted up
 - Access changes at once. If Stripe cannot be reached, the change stands and the hourly job bills it.
 - Changes are charged or credited pro rata: on the next invoice for monthly prices, and straight away for yearly ones.
 - The app page shows the change in people and price, and asks for confirmation, before saving an entry or pool size. Adding someone to a
-  listed team does not ask.
+  listed team does not ask, which is why going over sends a warning.
 - Every change to a billed quantity is written to the audit log.
 
 ## Pages
@@ -104,14 +119,14 @@ Access
   [Choose a group, team or person v]  [Basic v]  [Add]
 
 Cost per month
-  Basic    40 people x $10.00    $400.00
-  Pro      13 people x $30.00    $390.00
+  Basic    40 people x $10.00    $400.00    40 agreed
+  Pro      13 people x $30.00    $390.00    10 agreed, 3 over   [Agree to 13]
   Total                          $790.00
 ```
 
 - Before subscribing, the organisation builds its access list and sees the cost. **Subscribe** then opens Stripe checkout with those
   quantities. Nobody gets access until payment is confirmed.
-- Owners and billing members can subscribe and cancel (`org:billing:write`).
+- Owners and billing members can subscribe, cancel and set the agreed seats (`org:billing:write`).
 - Owners and admins can change the access list and pool sizes (`org:entitlements:write`), so **admins can raise the bill** without the
   billing role. So can anyone who can add people to a listed team.
 - Admins and billing members can see everything on the page. Members and guests cannot.
@@ -123,7 +138,8 @@ Cost per month
 
 - `app_assignments`: organisation, app, tier, and exactly one of group, team or person; who added it and when. Unique per organisation, app
   and grantee.
-- `subscription_items`: subscription, tier, Stripe item ID and the quantity last billed. Replaces `subscriptions.tier`.
+- `subscription_items`: subscription, tier, Stripe item ID, the quantity last billed, the agreed quantity, and when and at what number the
+  last warning was sent. Replaces `subscriptions.tier`.
 - `app_pools`: organisation, app, tier and pool size. Replaces the `license:floating:max` setting on organisations.
 - `app_floating_sessions.tier`: which pool a session is using.
 - `billing_pricing.price_unit`: `seat` or `org`.
@@ -159,8 +175,8 @@ After access is removed, an access token already issued works until it expires, 
 
 ## Testing
 
-- Unit tests for each grantee kind, overlapping entries, mixed tiers, team growth, a failed Stripe call, resubscribing, late webhooks, and
-  each role's permissions.
+- Unit tests for each grantee kind, overlapping entries, mixed tiers, team growth, going over the agreed seats (who is warned, how often,
+  and a failed email), a failed Stripe call, resubscribing, late webhooks, and each role's permissions.
 - A test for each sign-in gap above, written to fail first.
 - An HTTP run against a local CockroachDB with Stripe faked. A real test-mode checkout, a mixed-tier change and a drop to zero people are
   manual steps before release.
