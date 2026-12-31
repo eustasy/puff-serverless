@@ -73,7 +73,7 @@ describe("removeAppLicensing", () => {
 describe("readAppLicensing", () => {
   const dbWith = (pool: unknown[]) =>
     new FakeDb()
-      .on(/kv_key LIKE/, (values) => ({ rows: [{ kv_key: String(values[1]).replace("%", "x"), kv_value: "Label" }] }))
+      .on(/kv_key LIKE/, (values) => ({ rows: [{ kv_key: `${String(values[1]).slice(0, -1)}x`, kv_value: "Label" }] }))
       .on(/kv_key = /, { rows: pool })
 
   it("reads tiers, permissions and the default pool size", async () => {
