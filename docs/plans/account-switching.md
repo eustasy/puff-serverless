@@ -38,6 +38,17 @@ This is not how someone works with several organisations: one account has a prof
 - `POST /api/session/switch` takes an account's `user_uuid`, finds its session among the cookies, verifies it, then swaps the two. Session IDs are never put in a page.
 - Every way of signing in must keep the previous session in `other_sessions`: password, 2FA, 2FA bypass, passkey, password upgrade, linked provider and new federated account. Signing in to an account that is already held replaces its old session.
 
+### Endpoints
+
+| Endpoint                       | State  | What it does                                                                        |
+| ------------------------------ | ------ | ----------------------------------------------------------------------------------- |
+| `GET /api/session/accounts`    | New    | The account menu's list: each signed-in account's address, and which are signed out |
+| `POST /api/session/switch`     | New    | Switches account, then opens `/apps` or a checked page on this site                 |
+| `POST /api/session/logout-all` | New    | Ends every session held by this browser                                             |
+| `POST /api/user/logout`        | Change | Ends the current session and opens the account chooser if others remain             |
+| `/login`                       | Change | Lets someone who is signed in add another account; today it sends them away         |
+| `/oauth/authorize`             | Change | Asks which account to use, and supports `prompt=select_account`                     |
+
 ### Old tabs
 
 After a switch, a page opened as one account could submit a form as another.

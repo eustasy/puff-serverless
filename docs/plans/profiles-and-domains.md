@@ -147,6 +147,31 @@ The last owner cannot leave, by the rule that already stops them being removed.
 - Every way of joining creates the profile, so nothing falls back to the person's own name or address.
 - Joining, leaving, profile changes, domain changes and lock changes are all recorded as audit events.
 
+## Endpoints
+
+`:org` stands for `/api/organisations/:org_uuid`. The rules in [Phase 11](phase-11-ui.md#endpoints-the-pages-need) apply.
+
+| Endpoint                                           | Stage | Who                 | What it does                                                                          |
+| -------------------------------------------------- | ----- | ------------------- | ------------------------------------------------------------------------------------- |
+| `GET :org/profile/read`                            | 2     | `org:view`          | Your name and address here, the addresses you could use, and what is locked           |
+| `POST :org/profile/update`                         | 2     | `org:view`          | Changes your own profile, within the locks                                            |
+| `POST :org/leave`                                  | 2     | `org:view`          | Removes you and your profile, then opens `/organisations`. Refused for the last owner |
+| `POST :org/members/name`                           | 2     | `org:members:roles` | Changes someone's profile name                                                        |
+| `POST /api/user/name`                              | 2     | Signed in           | Changes your personal name. Nothing can do this today                                 |
+| `GET :org/domains/list`                            | 3     | `org:update`        | Each domain, its state, and the DNS record to add                                     |
+| `POST :org/domains/add`, `check`, `remove`         | 3     | `org:update`        | Adds a domain, looks up its record now, or gives it up                                |
+| `POST :org/domains/auto-join`                      | 4     | `org:update`        | Turns automatic joining on or off for a domain                                        |
+| `GET :org/locks/read`, `POST :org/locks/set`       | 4     | `org:update`        | The three locks, and how many staff would not fit each one                            |
+| `GET /api/organisations/offers/list`               | 4     | Signed in           | Organisations your verified addresses let you join                                    |
+| `POST /api/organisations/offers/accept`, `decline` | 4     | Signed in           | Joins, or stops offering                                                              |
+
+These also change:
+
+- **Stage 1:** every endpoint that starts a session records how; `/api/password/request` and `/api/2fa/bypass/request` follow the recovery rules.
+- **Stage 2:** member, team and app access lists, billing emails, `/oauth/userinfo` and the invitation page use profiles; `/api/email/remove` refuses an address a profile uses, and `/api/email/list` says which.
+- **Stage 3:** accepting an invitation can verify its address; the daily cron checks domains again.
+- **Stage 4:** `/api/email/verify` can add someone to an organisation; `members/list` marks staff who do not fit; organisation pages, `/oauth/authorize` and the route that opens an app apply the linked sign-in lock.
+
 ## Stages
 
 - [ ] **1. Recovery rules and sign-in method.** Limit which addresses can reset a password or bypass 2FA, and record how each session started.

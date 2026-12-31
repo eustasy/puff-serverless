@@ -12,6 +12,7 @@ A redesign brief, not a recreation checklist. The current pages grew up as devel
 - [Accessibility audit — findings](#accessibility-audit--findings)
 - [Target information architecture](#target-information-architecture)
 - [Per-surface briefs](#per-surface-briefs)
+- [Endpoints the pages need](#endpoints-the-pages-need)
 - [Design-system requirements](#design-system-requirements)
 - [Accessibility requirements (normative)](#accessibility-requirements-normative)
 - [The fragment class contract](#the-fragment-class-contract)
@@ -280,7 +281,7 @@ The only page some guests need, so it must make sense with nothing else on it.
 
 #### People
 
-- Members: name, email address and roles. Owners and admins can change roles, each with a one-line description (F11), and remove people. Others see a read-only list. _The email address is new here._
+- Members: name, email address and roles. Owners and admins can change roles, each with a one-line description (F11), and remove people. Others see a read-only list. _The email address is new here. Until profiles exist it is the person's primary address, so only owners and admins see it._
 - One "Add someone" form with an email address and role, which adds a person who has an account and invites one who does not. _Today these are two forms, and the wrong one fails with an error._ The result says which of the two happened, as the forms already do.
 - Pending invitations, for those who can invite: email address, roles, expiry and Revoke.
 
@@ -353,6 +354,87 @@ The highest-leverage redesign in the phase (F10). Adopt the design system (style
 
 Shared rules, enforced by the [class contract](#the-fragment-class-contract): tables with captions and `scope` (A9); row actions named (A10) and sized (A11); badges from the defined set (F9); messages through the standard helpers with non-colour state (A4) into live-region areas (A1); destructive actions always `hx-confirm` with the object named (F12); empty states are sentences, not empty tables.
 
+## Endpoints the pages need
+
+What the server must provide before each page can be connected. `:org` stands for `/api/organisations/:org_uuid`. Every endpoint returns an HTML fragment, checks permission itself, and is signed-in-only by default through `policyFor`; `/api/admin/*` is operators-only.
+
+### Rules for all of them
+
+- **The shell knows no roles.** A form that only some people may use must come from a fragment, never the page shell.
+- **Forms and lists are separate fragments,** so refreshing a list does not erase what someone is typing.
+- **An optional section returns an empty `200`** to someone who may not use it, so that the page shows no error. The page's main fragment returns `403`.
+- **Message areas keep their IDs.** Existing fragments write to `#org-message-area` and `#team-message-area`, so each page that loads them must contain that element.
+
+### Ready to use
+
+Only markup changes are needed:
+
+| Page            | Endpoints                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Emails          | `/api/email/*`                                                                                                      |
+| Security        | `/api/password/change`, `/api/password-requirements`, `/api/2fa/*`, `/api/passkeys/*`, `/api/external-identities/*` |
+| Teams, one team | `:org/teams/:team_uuid/read`, `update`, `members/*`                                                                 |
+| One app         | `:org/apps/:app_uuid/status`, `access/*`, `quantities/*`, `pool/set`, `budget/*`, `subscribe`                       |
+| Billing         | `:org/billing/summary`, `invoices/*`, `payment-methods/portal`, `subscriptions/:subscription_uuid/cancel`           |
+| Apps & pricing  | `/api/admin/apps/*`, apart from the two new addresses                                                               |
+| System          | `/api/admin/schedules`                                                                                              |
+
+### Stage 4: sidebar and your pages
+
+| Endpoint                          | State  | What it must do                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/navigation?path=`       | New    | The organisation switcher, the organisation section, Puff Admin, and the primary email address for the account menu. Uses `listOrganisationsForUser` and `can()`. `path` only chooses what to highlight: an organisation the person is not in is treated as none. Reloads on `organisationsChanged`, `organisationChanged` and `emailListChanged` |
+| `GET /api/organisations/list`     | Change | Add the person's roles; link only to Overview                                                                                                                                                                                                                                                                                                     |
+| `POST /api/organisations/create`  | Change | `HX-Redirect` to the new organisation's Overview                                                                                                                                                                                                                                                                                                  |
+| `GET /api/session/list`           | Change | Stop putting session IDs in the page. A session ID is the sign-in cookie's value, so today the page exposes a working login for every device. Send a SHA-256 hash of it instead                                                                                                                                                                   |
+| `POST /api/session/terminate/one` | Change | Take that hash in the form body, not a session ID in the address, and match it against the person's own sessions                                                                                                                                                                                                                                  |
+
+The page to open after signing in is written as `/account` in several files. Move it to one constant beside `readNext` in `src/utilities/next.ts` first, so that stages 4 and 5 each change one line.
+
+### Stage 5: My apps
+
+| Endpoint                                           | State  | What it must do                                                                                                                                                       |
+| -------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/apps/list`                               | New    | The My apps list, from a new `listAppsForUser(dbClient, user_uuid)` in `src/app-access.ts`: each active app with the organisations it can be used through             |
+| `GET /organisations/:org_uuid/apps/:app_uuid/open` | New    | Opens an app through an organisation, as described in the My apps brief. Refuses with an error page if `checkAppAccess` does or the app has no app link               |
+| `GET /oauth/authorize`                             | Change | When the app sends no `org_uuid`, use the one remembered by the route above, if it is for this app and still allowed. The consent form then carries it as it does now |
+| `/api/admin/apps/create`, `update`, `read`         | Change | Accept, check and show `app_link` and `app_homepage`, in `parseAppDetails`, `createApp` and `updateApp`                                                               |
+
+### Stage 6: organisation pages
+
+`GET :org/read` returns the whole of today's page. Replace it with the fragments below, then delete it.
+
+| Endpoint                                    | State  | Who                      | What it must do                                                                                                                                                                                                              |
+| ------------------------------------------- | ------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET :org/overview`                         | New    | `org:view`               | Name as the `h1`, status, your roles, and your teams with your role in each                                                                                                                                                  |
+| `GET :org/attention`                        | New    | Each item checks its own | For `org:billing:write`: `listShortfalls` and budget warnings for each subscription, and subscriptions that are `past_due`. For `org:members:invite`: how many invitations are pending. Its own fragment, because it is slow |
+| `GET :org/members/manage`                   | New    | `org:members:invite`     | The "Add someone" form and the place where pending invitations load                                                                                                                                                          |
+| `GET :org/members/list`                     | Change | `org:members:view`       | Add email addresses, for `org:members:invite` only                                                                                                                                                                           |
+| `POST :org/members/add`                     | Change | `org:members:invite`     | Invite when no account has the address, and say which happened. `members/invite` is then removed                                                                                                                             |
+| `GET :org/teams/manage`                     | New    | `org:teams:create`       | The "Create team" form                                                                                                                                                                                                       |
+| `GET :org/teams/list`                       | Change | `org:view`               | Offer Open only for teams the person is in or manages                                                                                                                                                                        |
+| `POST :org/teams/:team_uuid/delete`         | Change | Unchanged                | Also clear the open team from the page                                                                                                                                                                                       |
+| `GET :org/settings`                         | New    | `org:update`             | The rename form, and the danger zone for owners                                                                                                                                                                              |
+| `POST :org/delete`                          | Change | Unchanged                | `HX-Redirect` to `/organisations`, because the page no longer exists                                                                                                                                                         |
+| `GET :org/apps/list`                        | Change | Unchanged                | Group into needs attention, in use and available                                                                                                                                                                             |
+| `GET :org/billing/email`                    | New    | `org:billing:read`       | The address in use and whether it was set or chosen automatically, with the form for `org:billing:write`. Says so when billing is not set up yet                                                                             |
+| `POST :org/billing/email`                   | Change | Unchanged                | Check that the address is valid, which it does not do today, and refresh the fragment above                                                                                                                                  |
+| `GET :org/billing/payment-methods/read`     | New    | `org:billing:write`      | The button to Stripe's portal, which is shown to everyone today                                                                                                                                                              |
+| `POST /api/organisations/invitation/accept` | Change | Unchanged                | `HX-Redirect` to the organisation's Overview                                                                                                                                                                                 |
+
+### Stage 7: operator pages
+
+| Endpoint                               | State  | What it must do                                                                                                                                                      |
+| -------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/admin/billing/subscriptions` | Change | Problem statuses first, a `status` filter, and pages. It stops at the newest 200 today, without saying so                                                            |
+| `GET /api/admin/billing/usage`         | Change | Organisation and app names, a list of organisations to filter by, and pages. It stops at 500 rows today                                                              |
+| `GET /api/admin/oauth-keys/status`     | New    | The current key's ID, when it was made and when it is due to rotate, from a new function in `src/oauth-keys-rotation.ts`. Never return the stored key: it is private |
+| `POST /api/admin/oauth-keys/rotate`    | Change | Refresh the fragment above                                                                                                                                           |
+
+### Tests
+
+For each endpoint: every role that may use it and one that may not, the empty state, and escaping of names. Also check that `/api/navigation` never names an organisation the person is not in, and that no page contains a session ID.
+
 ## Design-system requirements
 
 All in `public/assets/main.css`, as CSS custom properties + plain selectors. No preprocessor, no utility framework.
@@ -397,7 +479,7 @@ The CSS classes are a contract between `main.css` and **~50 TypeScript files** t
 
 ## Staging (future execution phase)
 
-Each stage ships independently; `npm run lint && npm run build && npm test` green at every step.
+Each stage ships independently, building its part of [Endpoints the pages need](#endpoints-the-pages-need) before the pages that use it; `npm run lint && npm run build && npm test` green at every step.
 
 - [ ] **Stage 1 — Design system.** Rewrite `main.css` (tokens + components) keeping all existing class names rendering sensibly; define `.badge` variants and resolve `form-input` (F9); new loading indicator (A7, A12); focus styles (A6); palette (A5). Add the stylesheet + viewport to the consent screen and error page (F10) — markup otherwise untouched. Lowest-risk, highest-coverage stage.
 - [ ] **Stage 2 — Message + fragment groundwork.** `responses.ts` helpers gain live-region/non-colour state (A1, A4); fragment sweep for captions, scope, named actions, confirms, empty states (A9–A11, F12).
@@ -429,7 +511,7 @@ Unit tests cover none of this (they run in Node, no browser); several fragment t
 
 ## Out of scope
 
-- Backend behaviour: endpoints, auth tiers, envelopes, status codes, enumeration posture. The exceptions are the read-only `/api/navigation` fragment, what My apps needs, and the items marked _new_ in the briefs.
+- Backend behaviour: endpoints, auth tiers, envelopes, status codes, enumeration posture. The exceptions are the read-only `/api/navigation` fragment and everything listed in [Endpoints the pages need](#endpoints-the-pages-need).
 - Key-value UI (excluded by decision, not deferred).
 - New operator features beyond the pages listed above.
 - Organisation profiles, verified domains and locks ([profiles-and-domains.md](profiles-and-domains.md)), and several signed-in accounts ([account-switching.md](account-switching.md)). Each is its own project, built after this sidebar.
