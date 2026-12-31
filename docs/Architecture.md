@@ -218,7 +218,9 @@ Lifetimes: authorization code 5 min, access token + ID token 1 hour, refresh tok
 
 Domain modules: `src/apps.ts`, `src/oauth-grants.ts`, `src/oauth-consents.ts`, `src/oauth.ts` (shared helpers), `src/oauth-jwt.ts` + `src/oauth-keys.ts` (signing), `src/oauth-claims.ts` (membership / role / entitlement claim builders).
 
-App licensing modes and the data model behind entitlements are covered in [Hierarchy.md → Apps & licensing](Hierarchy.md#apps--licensing). The signing-key rotation procedure is in [Operations.md → OAuth signing-key rotation](Operations.md#oauth-signing-key-rotation).
+**Access.** `checkAppAccess` (`src/app-access.ts`) runs at `/authorize`, on code exchange and on refresh. For a licensed app it needs an active organisation, membership, a live subscription and a place on the access list. A `floating` tier also needs a free place in its pool. After access is removed, an access token already issued works until it expires, at most an hour later.
+
+Tiers, access lists and the data model behind entitlements are covered in [Hierarchy.md → Apps & licensing](Hierarchy.md#apps--licensing). The signing-key rotation procedure is in [Operations.md → OAuth signing-key rotation](Operations.md#oauth-signing-key-rotation).
 
 ## Federated login (Puff as client)
 
@@ -249,17 +251,18 @@ org subscribe → startSubscriptionCheckout → Stripe-hosted checkout
                                           ↓
                      billing_webhook_events (dedup) + subscriptions (upsert)
                                           ↓
-                              isLicensed checks ENTITLED_STATUSES
+          checkAppAccess: live subscription + a place on the access list
 ```
 
 Provider events feed back via `POST /api/billing/webhook`. The webhook handler (`src/billing-webhook.ts`) processes `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.finalized`, `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`, and `invoice.voided`. Each event is recorded once in `billing_webhook_events` on a `(provider, provider_event_id)` unique key; the dedup insert and the state-change query run in one transaction so a replay rolls back harmlessly to a 200 ack, and a processing failure also rolls back the dedup row so the provider's retry is honoured.
 
-Metadata (`org_uuid`, `app_uuid`, `tier`) is set on `subscription_data` at checkout time so the created subscription carries the context the webhook handler needs to upsert the local `subscriptions` row.
+Metadata (`org_uuid`, `app_uuid`) is set on `subscription_data` at checkout time so the created subscription carries the context the webhook handler needs to upsert the local `subscriptions` row. A subscription has one line per tier. `syncSubscriptionItems` matches lines to tiers by Stripe price ID and stores each quantity in `subscription_items` as the accepted quantity.
 
 ### Source-of-truth split
 
 - **Provider-as-SOR** for billing fields: `status`, period dates, `canceled_at`, `cancel_at`, `trial_end`. These are written exclusively by the webhook handler, never by the UI endpoints.
-- **Puff-as-SOR** for entitlement state: `isLicensed` in `src/entitlements.ts` reads the local `subscriptions` row and checks `ENTITLED_STATUSES` (only `"active"` and `"trialing"`). Payment-up-front, zero grace: `"past_due"`, `"canceled"`, `"paused"`, and `"incomplete"` all return `licensed: false` immediately. A missing subscription row for a billed app (`app_licensing_mode` anything other than `"none"`) also returns `licensed: false` — there is no implicit free tier.
+- **Puff-as-SOR** for access: `checkAppAccess` reads the local `subscriptions` row and checks `ENTITLED_STATUSES` (only `"active"` and `"trialing"`). Payment up front, no grace period: any other status, or no subscription, means nobody can sign in to a licensed app.
+- **Accepted quantities** are what Stripe bills. `acceptQuantity` asks Stripe first and stores the quantity only if Stripe agrees. A quantity changed in Stripe reaches Puff through the webhook.
 
 ### Provider abstraction
 
@@ -272,13 +275,20 @@ The `/api/billing/` prefix is the one `cors: "external"` subtree in the `functio
 | Endpoint                             | Auth             | Purpose                                                                                                                                            |
 | ------------------------------------ | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /api/billing/webhook`          | Stripe signature | Webhook receiver — verifies `stripe-signature`, then delegates to `handleStripeWebhookEvent`. Returns 400 on bad signature, 503 when unconfigured. |
-| `POST /api/billing/usage/[app_uuid]` | HTTP Basic (app) | Usage ingest for `usage`-mode apps. The credentialed app must match the path `[app_uuid]`; 403 otherwise. JSON in / JSON out.                      |
+| `POST /api/billing/usage/[app_uuid]` | HTTP Basic (app) | Records metered use and says whether the app should allow more. The credentialed app must match the path; 403 otherwise. JSON in / JSON out. |
+| `GET /api/billing/usage/[app_uuid]` | HTTP Basic (app) | Says the same for one organisation and metric, without recording anything. |
 
-Org-facing billing endpoints live under `functions/api/organisations/[org_uuid]/billing/` and are gated by session auth and `org:billing:read` / `org:billing:write` permissions. The subscribe entry point is at `functions/api/organisations/[org_uuid]/apps/[app_uuid]/subscribe.ts`.
+Org-facing billing endpoints live under `functions/api/organisations/[org_uuid]/billing/` and are gated by session auth and `org:billing:read` / `org:billing:write` permissions. The Apps pages use `functions/api/organisations/[org_uuid]/apps/`: `list` for the directory, and under `[app_uuid]/` `status`, `access/*`, `quantities/*`, `pool/set`, `budget/*` and `subscribe`. Buying and accepting take two requests: the first answers with the price, and the second acts only if it carries the price that is still right.
 
-### Usage metering (cron)
+### Metered charges
 
-`src/cron.ts`'s daily tick (`0 0 * * *`) runs two rollup calls via `recomputeUsageRollups` (previous full UTC day + current in-progress day) and then calls `syncUsageRollups`, which pushes unsynced `usage_rollups` rows to Stripe as **Billing Meter events** (`POST /v1/billing/meter_events`). The `event_name` sent to Stripe equals the `metric` string on the rollup row — the operator must configure a Stripe Billing Meter whose `event_name` matches each metric. A per-`(app, org, metric, day)` `identifier` prevents double-billing on retry. The provider sync only runs when `STRIPE_SECRET_KEY` is configured; failures are logged and retried on the next daily tick.
+Apps report use to `POST /api/billing/usage/[app_uuid]`. Each report updates that day's row in `usage_rollups` (the total, the highest and the last amount). The daily cron recomputes yesterday and today from `usage_events` as a safety net.
+
+`src/metering.ts` works out each calendar month's quantity and the cheapest mix of blocks and units. From the 2nd, the hourly cron charges the month before. It writes a `usage_charges` row before calling Stripe and uses an idempotency key, so a retry cannot charge twice. A monthly plan gets an invoice item on its next invoice; a yearly or ended one is invoiced at once. `src/budgets.ts` applies trial allowances and monthly budgets.
+
+### Under-licensing
+
+`src/seats.ts` counts seats and floating pools; `src/shortfalls.ts` compares them with the accepted quantities. Checks run after a new seat, an access or pool change, or an accepted quantity, and hourly for every live subscription. Billing contacts are emailed at most once a day per tier, and only when the number over has grown. Each day's highest number over is kept in `seat_shortfalls`. Nothing cuts access off for it yet.
 
 ### Billing-contact email
 
@@ -288,7 +298,7 @@ The address on each Stripe customer (used for Stripe's receipts and dunning) is 
 
 | Variable                        | Default | Purpose                                                                                                                   |
 | ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `STRIPE_SECRET_KEY`             | unset   | Stripe API key, sent as a `Bearer` token. **Secret** — set via `wrangler secret put`.                                     |
+| `STRIPE_SECRET_KEY`             | unset   | Stripe API key, sent as a `Bearer` token. Warnings and metered charges also need it. **Secret** — set via `wrangler secret put`.                                     |
 | `STRIPE_WEBHOOK_SIGNING_SECRET` | unset   | Webhook endpoint signing secret. **Secret** — set via `wrangler secret put`. When unset the webhook endpoint returns 503. |
 
 ## Environment variables

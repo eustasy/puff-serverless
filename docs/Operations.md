@@ -20,7 +20,9 @@ Tasks that need doing intermittently — not on every deploy, but as part of run
 - [Billing operations](#billing-operations)
   - [Reading the billing audit timeline](#reading-the-billing-audit-timeline)
   - [Webhook idempotency and replay](#webhook-idempotency-and-replay)
-  - [Nightly usage rollup and provider sync](#nightly-usage-rollup-and-provider-sync)
+  - [Metered charges](#metered-charges)
+  - [Under-licensed organisations](#under-licensed-organisations)
+  - [For app developers: checking and enforcing limits](#for-app-developers-checking-and-enforcing-limits)
   - [Billing-contact email](#billing-contact-email)
   - [Switching payment provider](#switching-payment-provider)
   - [Known gaps and deferred work](#known-gaps-and-deferred-work)
@@ -36,8 +38,8 @@ Two different cleanup surfaces are in play, by design:
 | ---------------------------------------------------------------------------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | CockroachDB [Row-Level TTL](https://www.cockroachlabs.com/docs/stable/row-level-ttl) (`sql/schedules.sql`) | every 5 min          | `totp_used_codes` (2 min after `used_at`), `app_floating_sessions` (at `expires_at`)                                                                      |
 | CockroachDB Row-Level TTL (`sql/schedules.sql`)                                                            | hourly               | `sessions` (1 month, defunct only), `tokens` (1 month), `audit_events` (`debug`/`info` after 90 days)                                                     |
-| Cloudflare Cron Trigger (`wrangler.jsonc` `triggers.crons` → `src/cron.ts`)                                | `0 0 * * *` (daily)  | `maybeRotateSigningKey(env)` — rotates weekly; see [OAuth signing-key rotation](#oauth-signing-key-rotation) below; plus the usage rollup + provider sync |
-| Cloudflare Cron Trigger (`wrangler.jsonc` `triggers.crons` → `src/cron.ts`)                                | `0 * * * *` (hourly) | `reconcileBillingEmails(env)` — re-resolves each org's billing-contact email and patches the provider on drift (only when `STRIPE_SECRET_KEY` is set)     |
+| Cloudflare Cron Trigger (`wrangler.jsonc` `triggers.crons` → `src/cron.ts`)                                | `0 0 * * *` (daily)  | `maybeRotateSigningKey(env)` — rotates weekly; see [OAuth signing-key rotation](#oauth-signing-key-rotation) below; plus the usage rollup |
+| Cloudflare Cron Trigger (`wrangler.jsonc` `triggers.crons` → `src/cron.ts`)                                | `0 * * * *` (hourly) | `reconcileBillingEmails` patches changed billing emails, then organisations that are under-licensed or have reached a budget are warned, and finished months of metered use are charged. Needs `STRIPE_SECRET_KEY` |
 
 Row reaping (TOTP, floating-session, session, token, audit) runs **in CockroachDB itself** via Row-Level TTL — no Worker invocation, no Hyperdrive handshake per tick, no round-trip per DELETE. Work that needs Web Crypto or an external API stays in the Worker.
 
@@ -212,12 +214,12 @@ Both write an audit event (`oauth.signing_key.rotated` / `oauth.signing_key.reti
 
 Apps are managed at `/admin/apps`. It is not linked from the account page, and only users listed in `OPERATOR_USER_UUIDS` can use it.
 
-1. **Register the app** with a client ID, name, redirect URIs and licensing mode. The client ID cannot be changed later. Redirect URIs must match exactly what the app sends, and must use `https` except on localhost.
+1. **Register the app** with a client ID, name, redirect URIs, and whether it is free or licensed. The client ID cannot be changed later. Redirect URIs must match exactly what the app sends, and must use `https` except on localhost.
 2. **Copy the client secret.** Puff generates it, shows it once and stores only a hash. Give the client ID and secret to the app's operator.
-3. **Set up licensing**, for any mode other than `none`. Add the app's tiers and permissions and, for `floating`, a default pool size.
+3. **Set up licensing**, for a licensed app. Add its tiers, with a default pool size for each `floating` one, and its permissions.
 4. **Add a price for each tier** so organisations can subscribe. Create the price in Stripe first — see [Deployment.md → Configure products and prices](Deployment.md#configure-products-and-prices).
 
-Org admins can now grant entitlements for the app under `functions/api/organisations/[org_uuid]/apps/[app_uuid]/...`, gated by `org:entitlements:write`. The app authenticates against `/oauth/token` with HTTP Basic or body params and uses the standard OAuth 2.1 Authorization Code + PKCE flow ([Architecture.md → OAuth 2.1 / OIDC endpoints](Architecture.md#oauth-21--oidc-endpoints-puff-as-provider)).
+Organisations can now give people access and subscribe at `/organisations/:org_uuid/apps`. The app authenticates against `/oauth/token` with HTTP Basic or body params and uses the standard OAuth 2.1 Authorization Code + PKCE flow ([Architecture.md → OAuth 2.1 / OIDC endpoints](Architecture.md#oauth-21--oidc-endpoints-puff-as-provider)).
 
 To stop an app, use **Disable** on its page. This is reversible and doesn't cascade — existing grants stay in place, but the app can no longer authenticate and new authorization requests are rejected. Apps cannot be deleted from the page, because deletion cascades into their licensing, pricing and subscriptions.
 
@@ -306,6 +308,11 @@ All billing state changes emit events through the standard audit log (`audit_eve
 | `billing.subscription.paused`   | `notice`         | Webhook `customer.subscription.updated` with `status = "paused"`.                       |
 | `billing.subscription.resumed`  | `notice`         | Webhook `customer.subscription.updated` when recovering from `paused`.                  |
 | `billing.subscription.canceled` | **`alert`**      | Webhook `customer.subscription.deleted`. Investigate if unexpected.                     |
+| `billing.quantity.accepted` | `notice` | A billing member changes how many of a tier the organisation pays for. |
+| `billing.under_licensed` | **`warning`** | A tier has more in use than accepted, and billing contacts were emailed. |
+| `billing.budget.set` | `notice` | A billing member sets a budget for metered use. |
+| `billing.budget.reached` | **`warning`** | Metered use reaches a warning amount or limit. |
+| `billing.usage.charged` | `notice` | A month of metered use is charged. |
 | `billing.invoice.issued`        | `notice`         | Webhook `invoice.finalized`.                                                            |
 | `billing.invoice.paid`          | `notice`         | Webhook `invoice.paid`.                                                                 |
 | `billing.invoice.voided`        | `notice`         | Webhook `invoice.voided`.                                                               |
@@ -338,7 +345,7 @@ WHERE event_type = 'billing.subscription.canceled'
 ORDER BY created_at DESC;
 ```
 
-`billing.payment.failed` flips `isLicensed` to `false` immediately (the `subscriptions.status` is updated to `past_due` by the preceding `customer.subscription.updated` webhook). There is no grace window and no automatic dunning — see [Known gaps and deferred work](#known-gaps-and-deferred-work).
+`billing.payment.failed` ends access to the app at once (the `subscriptions.status` is updated to `past_due` by the preceding `customer.subscription.updated` webhook). There is no grace window and no automatic dunning — see [Known gaps and deferred work](#known-gaps-and-deferred-work).
 
 **Refunds** are handled manually in the Stripe Dashboard (Billing → Invoices → find the invoice → Refund). A refunded invoice does not retroactively revoke entitlements — the subscription status drives access, not the invoice status. After issuing a refund you may separately cancel the subscription if warranted.
 
@@ -367,22 +374,27 @@ WHERE provider = 'stripe' AND provider_event_id = 'evt_…';
 
 Then trigger a manual retry in the Stripe Dashboard (Developers → Webhooks → select endpoint → find the event → Resend).
 
-### Nightly usage rollup and provider sync
+### Metered charges
 
-The daily Cron Trigger (`0 0 * * *`) runs the following in order:
-
-1. `maybeRotateSigningKey` — OAuth key rotation (existing; see [OAuth signing-key rotation](#oauth-signing-key-rotation)).
-2. `recomputeUsageRollups(yesterday)` — aggregates `usage_events` for the previous full UTC day into `usage_rollups`, grouped by `(app_uuid, org_uuid, metric, day)`. Fully idempotent: re-running overwrites the quantity and clears `synced_at` only when the quantity changed.
-3. `recomputeUsageRollups(today)` — same for the current in-progress UTC day, so intra-day queries reflect recent events.
-4. `syncUsageRollups` — pushes unsynced rollups (where `synced_at IS NULL`) to Stripe as Billing Meter events (`POST /v1/billing/meter_events`). The `metric` string becomes the `event_name`; a per-`(app, org, metric, day)` `identifier` prevents double-billing on retry. Sets `synced_at = now()` on success; leaves failures unsynced for the next run. Only executes when `STRIPE_SECRET_KEY` is configured.
-
-To check for unsynced rollups manually:
+`usage_charges` has one row per organisation, app, metric, month and subscription. A row with no `invoiced_at` has not reached Stripe yet, and the hourly cron tries it again:
 
 ```sql
-SELECT app_uuid, org_uuid, metric, day, quantity
-FROM usage_rollups
-WHERE synced_at IS NULL
-ORDER BY day ASC;
+SELECT org_uuid, app_uuid, metric, charge_month, amount_cents, currency, created_at
+FROM usage_charges
+WHERE invoiced_at IS NULL
+ORDER BY created_at ASC;
+```
+
+Reports that arrive after a month has been charged are stored but not charged. The current month's daily figures are in `usage_rollups`.
+
+### Under-licensed organisations
+
+```sql
+SELECT s.org_uuid, s.app_uuid, f.tier, count(*) AS days_over, max(f.quantity_over) AS most_over
+FROM seat_shortfalls f JOIN subscriptions s ON s.subscription_uuid = f.subscription_uuid
+WHERE f.day > current_date - 30
+GROUP BY s.org_uuid, s.app_uuid, f.tier
+ORDER BY days_over DESC;
 ```
 
 ### Billing-contact email
@@ -404,6 +416,39 @@ Tiebreak: earliest membership, then email. If nobody qualifies and no override i
 - **Set / clear the override:** `POST /api/organisations/[org_uuid]/billing/email` (form field `email`; empty clears it), requires `org:billing:write`. This re-resolves and pushes to Stripe immediately.
 - **Drift:** the hourly cron (`reconcileBillingEmails`) re-resolves every customer and patches Stripe only when the effective address differs from the stored `billing_customers.synced_email` — so a membership change or an email re-verification propagates within an hour without touching the membership endpoints.
 - **Multiple recipients:** Stripe's customer holds a single email. To notify several billing-role members, point the override at a distribution alias the org maintains (Puff does not multicast on Stripe's behalf).
+
+### For app developers: checking and enforcing limits
+
+Puff decides who may sign in, and works out what an organisation may use. The app has to enforce limits on metered use, because Puff never handles the storage or calls itself.
+
+**People.** Send users through `/oauth/authorize`. Request `puff:entitlements` to receive the person's `tier`. Refresh tokens at least hourly: a refresh fails with `invalid_grant` once access ends, and it also keeps a floating place.
+
+**Metered use.** Authenticate with the app's client ID and secret (HTTP Basic). Before allowing something large, ask:
+
+```sh
+curl -u "$CLIENT_ID:$CLIENT_SECRET" \
+  "$PUFF/api/billing/usage/$APP_UUID?org_uuid=$ORG&metric=storage_gb"
+```
+
+```json
+{ "metric": "storage_gb", "state": "ok", "reason": null, "used": "1200", "remaining": "300" }
+```
+
+Report use as it changes, with a new `idempotency_key` for each report and the same one when retrying:
+
+```sh
+curl -u "$CLIENT_ID:$CLIENT_SECRET" -H 'Content-Type: application/json' \
+  -d '{"org_uuid":"…","metric":"storage_gb","quantity":1250,"occurred_at":"2027-01-05T10:00:00Z","idempotency_key":"…"}' \
+  "$PUFF/api/billing/usage/$APP_UUID"
+```
+
+The reply has the same fields, plus `recorded`.
+
+- For a **total**, such as API calls, send what was used since the last report. For a **level**, such as storage, send the amount held now, including when it falls.
+- `state` is `ok`, `warning` or `blocked`. When it is `blocked`, refuse anything that adds more. Keep access to what is already there, and allow deletions.
+- `reason` is `trial`, `budget` or `subscription`. Tell the user which one, so a billing member can fix it.
+- `remaining` is how much more fits, or `null` when there is no limit. Check it before a large upload, not after.
+- Keep reporting while blocked, so that a level can fall and the app is unblocked.
 
 ### Switching payment provider
 

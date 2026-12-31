@@ -52,6 +52,7 @@ Key event names used with `HX-Trigger`:
 - Account: `emailListChanged`, `sessionListChanged`, `tfaStatusChanged`, `passkeysChanged`, `externalIdentitiesChanged`.
 - Organisations & teams: `organisationsChanged`, `organisationChanged`, `organisationMembersChanged`, `teamsChanged`, `teamMembersChanged`, `organisationInvitationsChanged`.
 - App entitlements: `appEntitlementsChanged`.
+- Organisation apps: `appAccessChanged`, `appQuantitiesChanged`, `billingChanged`.
 
 ### Real-Time Validation
 
@@ -166,6 +167,8 @@ Every HTML page follows this structure:
 | Route                       | Renderer                                | Purpose                                                                                                                               |
 | --------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `/organisations/:org_uuid`  | `functions/organisations/[org_uuid].ts` | Org management shell; HTMX-loads the `[org_uuid]/read` fragment for the management panel (teams, members, invitations, entitlements). |
+| `/organisations/:org_uuid/apps` | `functions/organisations/[org_uuid]/apps.ts` | Apps an organisation can use or buy. |
+| `/organisations/:org_uuid/apps/:app_uuid` | `functions/organisations/[org_uuid]/apps/[app_uuid].ts` | One app: subscription, access list, use and cost, metered budget. |
 | `/invite?token=…`           | `functions/invite.ts`                   | Invitation accept page (unauthenticated preview + signed-in accept).                                                                  |
 | `/federated-signup?token=…` | `functions/federated-signup.ts`         | Confirmation page after a federated provider sent an unknown identity; previews the proposed account before creation.                 |
 | `/sitemap.xml`              | `functions/sitemap.xml.ts`              | Dynamic sitemap from `APP_URL`.                                                                                                       |

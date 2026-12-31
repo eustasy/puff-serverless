@@ -17,7 +17,7 @@ interface CreateAuthorizationCodeInput {
   app_uuid: string
   /**
    * Org context the user picked at /authorize time. Null when no licensed
-   * org applies (i.e. the app's licensing mode is `none` or the org context
+   * org applies (i.e. the app is free or the org context
    * wasn't supplied). The token endpoint propagates this onto refresh tokens
    * and the entitlements claim baked into the access token.
    */
