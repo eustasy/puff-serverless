@@ -5,6 +5,7 @@
 
 import { oauthErrorResponse, verifyPkce } from "../oauth.js"
 import { consumeAuthorizationCode, consumeRefreshToken, createRefreshToken, revokeRefreshTokenChain } from "../oauth-grants.js"
+import { resolveTier } from "../app-access.js"
 import { checkoutFloatingSeat, releaseFloatingSeat } from "../app-floating-sessions.js"
 import { ACCESS_TOKEN_TTL_SECONDS, buildAccessToken, buildIdToken, tokenResponse, type TokenResponse } from "./oauth-token.js"
 
@@ -28,7 +29,10 @@ async function ensureFloatingSeat(
   if (!org_uuid) {
     return oauthErrorResponse("invalid_grant", "Floating-licence app requires an organisation context.")
   }
-  const seat = await checkoutFloatingSeat(dbClient, app.app_uuid, org_uuid, user_uuid, ACCESS_TOKEN_TTL_SECONDS)
+  const access = await resolveTier(dbClient, org_uuid, app.app_uuid, user_uuid)
+  if (!access.success) return oauthErrorResponse("server_error", "DB error", 500)
+  if (!access.tier) return oauthErrorResponse("access_denied", "You do not have access to this app.")
+  const seat = await checkoutFloatingSeat(dbClient, app.app_uuid, org_uuid, user_uuid, access.tier, ACCESS_TOKEN_TTL_SECONDS)
   if (!seat.success) {
     if (releaseOnFailure) {
       await releaseFloatingSeat(dbClient, app.app_uuid, org_uuid, user_uuid)

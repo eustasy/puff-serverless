@@ -85,3 +85,10 @@ ALTER TABLE IF EXISTS public.app_secrets SET (
     ttl_expiration_expression = 'secret_expires_at::TIMESTAMPTZ + INTERVAL ''30 days''',
     ttl_job_cron = '0 * * * *'
 );
+
+-- Monthly seat use is counted per calendar month and kept for 400 days, so a
+-- yearly plan can be checked against the whole of its term.
+ALTER TABLE IF EXISTS public.app_seat_usage SET (
+    ttl_expiration_expression = 'usage_month::TIMESTAMP::TIMESTAMPTZ + INTERVAL ''400 days''',
+    ttl_job_cron = '0 * * * *'
+);

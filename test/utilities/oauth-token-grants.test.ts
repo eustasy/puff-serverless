@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   revokeRefreshTokenChain: vi.fn(),
   checkoutFloatingSeat: vi.fn(),
   releaseFloatingSeat: vi.fn(),
+  resolveTier: vi.fn(),
   buildAccessToken: vi.fn(),
   buildIdToken: vi.fn(),
 }))
@@ -21,6 +22,7 @@ vi.mock("../../src/oauth-grants.js", () => ({
   createRefreshToken: mocks.createRefreshToken,
   revokeRefreshTokenChain: mocks.revokeRefreshTokenChain,
 }))
+vi.mock("../../src/app-access.js", () => ({ resolveTier: mocks.resolveTier }))
 vi.mock("../../src/app-floating-sessions.js", () => ({
   checkoutFloatingSeat: mocks.checkoutFloatingSeat,
   releaseFloatingSeat: mocks.releaseFloatingSeat,
@@ -40,6 +42,7 @@ const db = () => new FakeDb().client
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.resolveTier.mockResolvedValue({ success: true, tier: "pro", status: 200 })
   mocks.buildAccessToken.mockResolvedValue("access-token")
   mocks.buildIdToken.mockResolvedValue("id-token")
 })
