@@ -23,6 +23,25 @@ function subscriptionEvent(type: string, over: Record<string, unknown> = {}): St
   }
 }
 
+const meter = {
+  metric: "gb",
+  meter_type: "level",
+  unit_cents: "10",
+  block_size: null,
+  block_cents: null,
+  trial_allowance: null,
+  created_day: "2025-01-01",
+}
+const endedSubscription = (status: string) => ({
+  org_uuid: "org-1",
+  app_uuid: "app-1",
+  app_name: "Demo",
+  provider_subscription_id: "sub_other",
+  status,
+  from_day: "2025-04-01",
+  to_day: status === "canceled" ? "2025-04-11" : null,
+})
+
 describe("subscription events against the stored subscription", () => {
   const items = { data: [{ id: "si_1", price: { id: "price_pro" }, quantity: 12 }] }
   const dbWith = (stored?: { provider_subscription_id: string; status: string; created_at?: Date }) =>
@@ -31,6 +50,12 @@ describe("subscription events against the stored subscription", () => {
       .on(/FROM subscriptions[\s\S]*FOR UPDATE/, {
         rows: stored ? [{ subscription_uuid: "s1", created_at: new Date((PERIOD_START - 60) * 1000), ...stored }] : [],
       })
+      .on(/FROM subscriptions s JOIN apps/, { rows: stored ? [endedSubscription(stored.status)] : [] })
+      .on(/FROM app_meters/, { rows: [meter] })
+      .on(/FROM usage_charges/, { rows: [] })
+      .on(/FROM usage_rollups/, { rows: [{ day: "2025-04-01", quantity: "9", max: "9" }] })
+      .on(/INSERT INTO usage_charges/, { rowCount: 1 })
+      .on(/SELECT currency FROM billing_pricing/, { rows: [{ currency: "usd" }] })
       .on(/INSERT INTO subscriptions/, { rowCount: 1 })
       .on(/FROM billing_pricing/, { rows: [{ tier: "pro", provider_price_id: "price_pro" }] })
       .on(/(INSERT INTO|DELETE FROM) subscription_items/, { rowCount: 1 })
@@ -70,6 +95,15 @@ describe("subscription events against the stored subscription", () => {
     expect(wrote).toHaveLength(1)
     expect(lines).toHaveLength(1)
     expect(db.calls.some((c) => /UPDATE subscription_items/.test(c.text))).toBe(true)
+  })
+
+  it("first works out what a replaced subscription owes for metered use", async () => {
+    const db = dbWith({ provider_subscription_id: "sub_other", status: "canceled" })
+    const { wrote } = await send(db)
+    const charge = db.calls.findIndex((call) => /INSERT INTO usage_charges/.test(call.text))
+    // 9 GB for 10 of April's 30 days.
+    expect(db.calls[charge]!.values.slice(2, 7)).toEqual(["gb", "2025-04-01", "sub_other", "3", 30])
+    expect(charge).toBeLessThan(db.calls.indexOf(wrote[0]!))
   })
 
   it("ignores a late event from a subscription older than the stored one", async () => {

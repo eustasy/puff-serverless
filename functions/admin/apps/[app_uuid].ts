@@ -3,7 +3,8 @@ import { adminPage } from "../../../src/utilities/admin-page.js"
 import { methodNotAllowed } from "../../../src/utilities/responses.js"
 
 /**
- * `/admin/apps/:app_uuid` — one app's details, secrets, licensing and pricing.
+ * `/admin/apps/:app_uuid` — one app's details, secrets, licensing, pricing and
+ * metered charges.
  * Each section is a fragment that reloads on its own event. A new secret is
  * added to its own area, so neither a refresh nor a row action can erase it.
  */
@@ -42,7 +43,13 @@ export const onRequestGet: Handler<"app_uuid"> = async (context) => {
         <div hx-get="${base}/pricing/list" hx-trigger="load, appPricingChanged from:body, appLicensingChanged from:body" hx-swap="innerHTML">
           <p>Loading prices...</p>
         </div>
-        <div id="app-pricing-message" class="result-area"></div>`
+        <div id="app-pricing-message" class="result-area"></div>
+
+        <h2>Metered charges</h2>
+        <div hx-get="${base}/meters/list" hx-trigger="load, appMetersChanged from:body, appPricingChanged from:body" hx-swap="innerHTML">
+          <p>Loading metered charges...</p>
+        </div>
+        <div id="app-meters-message" class="result-area"></div>`
   )
 }
 

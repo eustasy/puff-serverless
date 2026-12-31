@@ -1,21 +1,6 @@
-import { describe, it, expect, vi } from "vitest"
-import { recordUsageEvent, recomputeUsageRollups, syncUsageRollups, listUsageRollups } from "../src/usage.js"
-import type { BillingProvider } from "../src/billing.js"
+import { describe, it, expect } from "vitest"
+import { recordUsageEvent, recomputeUsageRollups, listUsageRollups } from "../src/usage.js"
 import { FakeDb, pgError } from "./helpers/fake-db.js"
-
-function fakeProvider(over: Partial<BillingProvider> = {}): BillingProvider {
-  return {
-    name: "stripe",
-    createCustomer: vi.fn(),
-    cancelSubscription: vi.fn(),
-    createCheckoutSession: vi.fn(),
-    createBillingPortalSession: vi.fn(),
-    updateCustomer: vi.fn(async () => {}),
-    recordMeterEvent: vi.fn(async () => {}),
-    verifyWebhookSignature: vi.fn(async () => true),
-    ...over,
-  } as unknown as BillingProvider
-}
 
 // ---------------------------------------------------------------------------
 // recordUsageEvent
@@ -56,6 +41,8 @@ describe("recordUsageEvent", () => {
     expect(values).toContain("api_calls")
     expect(values).toContain(5)
     expect(values).toContain("idem-abc123")
+    // The same statement keeps the day's rollup up to date.
+    expect(text).toMatch(/INSERT INTO usage_rollups[\s\S]*FROM event/)
   })
 
   it("returns success (not an error) when the idempotency_key already exists", async () => {
@@ -226,7 +213,7 @@ describe("recomputeUsageRollups", () => {
     expect(text).toContain("INSERT INTO usage_rollups")
     expect(text).toContain("SUM(quantity)")
     expect(text).toContain("ON CONFLICT (app_uuid, org_uuid, metric, day) DO UPDATE")
-    expect(text).toContain("synced_at")
+    expect(text).toContain("MAX(quantity)")
     // Day value is passed as a parameter.
     expect(values[0]).toBe("2025-06-01")
   })
@@ -282,98 +269,6 @@ describe("recomputeUsageRollups", () => {
     expect(result.success).toBe(false)
     expect(result.status).toBe(400)
     expect(db.calls).toHaveLength(0)
-  })
-})
-
-// ---------------------------------------------------------------------------
-// syncUsageRollups
-// ---------------------------------------------------------------------------
-
-describe("syncUsageRollups", () => {
-  it("pushes each unsynced rollup and marks it synced", async () => {
-    const db = new FakeDb()
-    db.on(/FROM usage_rollups r\s+JOIN billing_customers/, {
-      rows: [
-        {
-          app_uuid: "app-1",
-          org_uuid: "org-1",
-          metric: "api_calls",
-          day: new Date("2025-06-01T00:00:00Z"),
-          quantity: "42",
-          provider_customer_id: "cus_1",
-        },
-      ],
-    })
-    db.on(/UPDATE usage_rollups SET synced_at/, { rowCount: 1 })
-    const provider = fakeProvider()
-
-    const result = await syncUsageRollups(db.client, provider)
-    expect(result).toMatchObject({ success: true, synced: 1, status: 200 })
-    expect(provider.recordMeterEvent).toHaveBeenCalledWith({
-      eventName: "api_calls",
-      customerId: "cus_1",
-      value: 42,
-      identifier: "app-1:org-1:api_calls:2025-06-01",
-    })
-  })
-
-  it("leaves a rollup unsynced when the provider push fails", async () => {
-    const db = new FakeDb()
-    db.on(/FROM usage_rollups r\s+JOIN billing_customers/, {
-      rows: [
-        {
-          app_uuid: "app-1",
-          org_uuid: "org-1",
-          metric: "api_calls",
-          day: new Date("2025-06-01T00:00:00Z"),
-          quantity: "42",
-          provider_customer_id: "cus_1",
-        },
-      ],
-    })
-    const provider = fakeProvider({
-      recordMeterEvent: vi.fn(async () => {
-        throw new Error("stripe down")
-      }),
-    })
-
-    const result = await syncUsageRollups(db.client, provider)
-    expect(result).toMatchObject({ success: true, synced: 0 })
-    // No UPDATE should have run for the failed row.
-    expect(db.calls.some((c) => /UPDATE usage_rollups SET synced_at/.test(c.text))).toBe(false)
-  })
-
-  it("returns synced 0 when there is nothing to push", async () => {
-    const db = new FakeDb()
-    db.on(/FROM usage_rollups r\s+JOIN billing_customers/, { rows: [] })
-    const result = await syncUsageRollups(db.client, fakeProvider())
-    expect(result).toMatchObject({ success: true, synced: 0 })
-  })
-
-  it("normalises a string day value when building the identifier", async () => {
-    const db = new FakeDb()
-    db.on(/FROM usage_rollups r\s+JOIN billing_customers/, {
-      rows: [
-        {
-          app_uuid: "app-1",
-          org_uuid: "org-1",
-          metric: "api_calls",
-          day: "2025-06-01",
-          quantity: "42",
-          provider_customer_id: "cus_1",
-        },
-      ],
-    })
-    db.on(/UPDATE usage_rollups SET synced_at/, { rowCount: 1 })
-    const provider = fakeProvider()
-    await syncUsageRollups(db.client, provider)
-    expect(provider.recordMeterEvent).toHaveBeenCalledWith(expect.objectContaining({ identifier: "app-1:org-1:api_calls:2025-06-01" }))
-  })
-
-  it("returns a 500 error envelope when the rollup query throws", async () => {
-    const db = new FakeDb()
-    db.on(/FROM usage_rollups r\s+JOIN billing_customers/, pgError("08006"))
-    expect((await syncUsageRollups(db.client, fakeProvider())).status).toBe(500)
   })
 })
 

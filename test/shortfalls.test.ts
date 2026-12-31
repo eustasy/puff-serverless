@@ -33,7 +33,10 @@ function dbWith(state: State = {}): FakeDb {
     .on(/FROM organisation_members/, { rows: (state.recipients ?? ["own@x.example"]).map((email_address) => ({ email_address })) })
     .on(/FROM organisations/, { rows: [{ org_name: "Acme" }] })
     .on(/FROM subscription_items/, {
-      rows: accepted === null ? [] : [{ subscription_uuid: "s1", tier: "pro", accepted_quantity: String(accepted), warned_over: String(warned_over) }],
+      rows:
+        accepted === null
+          ? []
+          : [{ subscription_uuid: "s1", tier: "pro", accepted_quantity: String(accepted), warned_over: String(warned_over) }],
     })
     .on(/FROM subscriptions/, { rows: state.status === "none" ? [] : [{ subscription_uuid: "s1", status: state.status ?? "active" }] })
     .on(/FROM billing_pricing/, {
@@ -98,7 +101,11 @@ describe("checkShortfalls", () => {
     expect(members).toMatch(/DISTINCT ON \(om\.user_uuid\)/)
     expect(members).toMatch(/is_verified = TRUE/)
     expect(mocks.emit).toHaveBeenCalledTimes(1)
-    expect(mocks.emit.mock.calls[0]![2]).toMatchObject({ event_type: "billing.under_licensed", target_org_uuid: "o1", target_app_uuid: "a1" })
+    expect(mocks.emit.mock.calls[0]![2]).toMatchObject({
+      event_type: "billing.under_licensed",
+      target_org_uuid: "o1",
+      target_app_uuid: "a1",
+    })
   })
 
   it("claims the warning only for a higher number, a day after the last one", async () => {

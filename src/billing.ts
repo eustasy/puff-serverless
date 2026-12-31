@@ -43,10 +43,19 @@ export interface ProviderSubscription {
   current_period_end: Date
   trial_end: Date | null
   cancel_at: Date | null
+  /** When it was asked to end, or once it has ended, when that was. */
   canceled_at: Date | null
   /** When the provider created it, which tells an old subscription from its replacement. */
   created_at: Date | null
   items: { id: string; price_id: string; quantity: number }[]
+}
+
+/** An amount to bill once. The provider ignores a repeat with the same key. */
+export interface ProviderCharge {
+  amountCents: number
+  currency: string
+  description: string
+  idempotencyKey: string
 }
 
 /** A price as the provider holds it. */
@@ -121,11 +130,18 @@ export interface BillingProvider {
   /** Reads a price, or null when the provider has no such price. */
   getPrice(priceId: string): Promise<ProviderPrice | null>
 
+  /** Adds an amount to a subscription's next invoice. */
+  createInvoiceItem(input: { customerId: string; subscriptionId: string } & ProviderCharge): Promise<{ id: string }>
+
   /**
-   * Reports a usage total to the provider's metering API. `identifier` makes
-   * the call idempotent so a retried rollup sync does not double-bill.
+   * Invoices amounts on their own, now. Nothing else the customer owes is
+   * included. Safe to repeat: the customer is not charged until the last step.
    */
-  recordMeterEvent(input: { eventName: string; customerId: string; value: number; identifier: string; timestamp?: number }): Promise<void>
+  createInvoice(input: {
+    customerId: string
+    idempotencyKey: string
+    charges: ProviderCharge[]
+  }): Promise<{ id: string; itemIds: string[] }>
 
   /**
    * Verifies a webhook payload against the signature header using the signing

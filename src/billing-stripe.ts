@@ -12,6 +12,7 @@
 
 import type {
   BillingProvider,
+  ProviderCharge,
   ProviderCheckoutSession,
   ProviderCustomer,
   ProviderPrice,
@@ -130,7 +131,8 @@ export function mapStripeSubscription(raw: Record<string, unknown>): ProviderSub
     current_period_end: unixToDate(raw.current_period_end) ?? new Date(0),
     trial_end: unixToDate(raw.trial_end),
     cancel_at: unixToDate(raw.cancel_at),
-    canceled_at: unixToDate(raw.canceled_at),
+    // Stripe sets `canceled_at` when cancelling is requested, which may be long before the end.
+    canceled_at: unixToDate(raw.ended_at) ?? unixToDate(raw.canceled_at),
     created_at: unixToDate(raw.created),
     items: (items?.data ?? []).map((item) => ({ id: item.id, price_id: item.price.id, quantity: item.quantity ?? 1 })),
   }
@@ -235,6 +237,12 @@ export function createStripeProvider(env: Env): BillingProvider {
   }
   const signingSecret = env.STRIPE_WEBHOOK_SIGNING_SECRET ?? ""
 
+  const addInvoiceItem = async (target: Record<string, string>, charge: ProviderCharge): Promise<{ id: string }> => {
+    const body = { ...target, amount: charge.amountCents, currency: charge.currency, description: charge.description }
+    const raw = await stripeRequest(secret, "POST", "/v1/invoiceitems", body, charge.idempotencyKey)
+    return { id: String(raw.id) }
+  }
+
   return {
     name: "stripe",
 
@@ -315,18 +323,32 @@ export function createStripeProvider(env: Env): BillingProvider {
       }
     },
 
-    async recordMeterEvent(input): Promise<void> {
-      const body: Record<string, unknown> = {
-        event_name: input.eventName,
-        identifier: input.identifier,
-        payload: {
-          stripe_customer_id: input.customerId,
-          value: String(input.value),
+    async createInvoiceItem(input): Promise<{ id: string }> {
+      return await addInvoiceItem({ customer: input.customerId, subscription: input.subscriptionId }, input)
+    },
+
+    async createInvoice(input): Promise<{ id: string; itemIds: string[] }> {
+      // Each charge names the draft, so nothing depends on which pending items Stripe would pick up.
+      const draft = await stripeRequest(
+        secret,
+        "POST",
+        "/v1/invoices",
+        {
+          customer: input.customerId,
+          currency: input.charges[0]?.currency,
+          auto_advance: false,
+          pending_invoice_items_behavior: "exclude",
         },
+        input.idempotencyKey
+      )
+      const id = String(draft.id)
+      const itemIds: string[] = []
+      for (const charge of input.charges) {
+        itemIds.push((await addInvoiceItem({ customer: input.customerId, invoice: id }, charge)).id)
       }
-      if (input.timestamp) body.timestamp = input.timestamp
-      // Idempotency-Key header + meter-event `identifier` both guard retries.
-      await stripeRequest(secret, "POST", "/v1/billing/meter_events", body, input.identifier)
+      const path = `/v1/invoices/${encodeURIComponent(id)}/finalize`
+      await stripeRequest(secret, "POST", path, { auto_advance: true }, `${input.idempotencyKey}:finalize`)
+      return { id, itemIds }
     },
 
     verifyWebhookSignature(input) {

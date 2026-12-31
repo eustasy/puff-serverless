@@ -162,11 +162,10 @@ export async function checkShortfalls(
       if (await sendWarning(dbClient, env, app, org_uuid, shortfall)) {
         warned.push(tier)
       } else {
-        await dbClient.query("UPDATE subscription_items SET warned_at = NULL, warned_over = $3 WHERE subscription_uuid = $1 AND tier = $2", [
-          subscription_uuid,
-          tier,
-          item?.warned_over ?? 0,
-        ])
+        await dbClient.query(
+          "UPDATE subscription_items SET warned_at = NULL, warned_over = $3 WHERE subscription_uuid = $1 AND tier = $2",
+          [subscription_uuid, tier, item?.warned_over ?? 0]
+        )
       }
     }
     return { success: true, warned, status: 200 }

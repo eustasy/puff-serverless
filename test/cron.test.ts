@@ -23,21 +23,21 @@ vi.mock("pg", () => ({
 const deps = vi.hoisted(() => ({
   maybeRotateSigningKey: vi.fn(),
   recomputeUsageRollups: vi.fn(),
-  syncUsageRollups: vi.fn(),
   createStripeProvider: vi.fn(),
   reconcileBillingEmails: vi.fn(),
   checkAllShortfalls: vi.fn(),
+  chargeCompletedMonths: vi.fn(),
 }))
 
 vi.mock("../src/oauth-keys-rotation.js", () => ({ maybeRotateSigningKey: deps.maybeRotateSigningKey }))
 vi.mock("../src/usage.js", () => ({
   recomputeUsageRollups: deps.recomputeUsageRollups,
-  syncUsageRollups: deps.syncUsageRollups,
 }))
 vi.mock("../src/billing-stripe.js", () => ({ createStripeProvider: deps.createStripeProvider }))
 vi.mock("../src/billing.js", () => ({ reconcileBillingEmails: deps.reconcileBillingEmails }))
 
 vi.mock("../src/shortfalls.js", () => ({ checkAllShortfalls: deps.checkAllShortfalls }))
+vi.mock("../src/metering.js", () => ({ chargeCompletedMonths: deps.chargeCompletedMonths }))
 
 const { runScheduledCleanup, scheduled } = await import("../src/cron.js")
 
@@ -70,10 +70,10 @@ beforeEach(() => {
   endMock.mockReset().mockResolvedValue(undefined)
   deps.maybeRotateSigningKey.mockReset().mockResolvedValue(undefined)
   deps.recomputeUsageRollups.mockReset().mockResolvedValue({ success: true, upserted: 0 })
-  deps.syncUsageRollups.mockReset().mockResolvedValue({ success: true, synced: 0 })
   deps.createStripeProvider.mockReset().mockReturnValue({ name: "stripe" })
   deps.reconcileBillingEmails.mockReset().mockResolvedValue({ success: true, reconciled: 0 })
   deps.checkAllShortfalls.mockReset().mockResolvedValue({ success: true, checked: 0 })
+  deps.chargeCompletedMonths.mockReset().mockResolvedValue({ success: true, charged: 0 })
   // cron work logs progress/errors; keep test output quiet.
   vi.spyOn(console, "log").mockImplementation(() => {})
   vi.spyOn(console, "error").mockImplementation(() => {})
@@ -161,6 +161,20 @@ describe("under-licensed checks (hourly path)", () => {
   })
 })
 
+describe("usage charges (hourly path)", () => {
+  it("logs the count, or the failure, and is skipped when billing is not configured", async () => {
+    deps.chargeCompletedMonths.mockResolvedValueOnce({ success: true, charged: 3 })
+    await runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining("sent 3 charges"))
+    deps.chargeCompletedMonths.mockResolvedValueOnce({ error: true, message: "nope", status: 500 })
+    await runScheduled(HYPERDRIVE_BILLING, HOURLY_CRON)
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Usage charges failed"), "nope")
+    deps.chargeCompletedMonths.mockClear()
+    await runScheduled(HYPERDRIVE, HOURLY_CRON)
+    expect(deps.chargeCompletedMonths).not.toHaveBeenCalled()
+  })
+})
+
 describe("runDailyUsageRollup (daily path)", () => {
   it("skips and logs when Hyperdrive is missing", async () => {
     const errSpy = vi.spyOn(console, "error")
@@ -188,32 +202,6 @@ describe("runDailyUsageRollup (daily path)", () => {
     await runScheduled(HYPERDRIVE, DAILY_CRON)
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("failed for"), "y-fail")
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("failed for"), "t-fail")
-  })
-
-  it("does not sync to the provider when billing is not configured", async () => {
-    await runScheduled(HYPERDRIVE, DAILY_CRON)
-    expect(deps.syncUsageRollups).not.toHaveBeenCalled()
-  })
-
-  it("syncs rollups to the provider and logs the count when billing is configured", async () => {
-    deps.syncUsageRollups.mockResolvedValue({ success: true, synced: 7 })
-    const logSpy = vi.spyOn(console, "log")
-    await runScheduled(HYPERDRIVE_BILLING, DAILY_CRON)
-    expect(deps.syncUsageRollups).toHaveBeenCalledTimes(1)
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("synced 7 rollups"))
-  })
-
-  it("logs a provider sync failure envelope", async () => {
-    deps.syncUsageRollups.mockResolvedValue({ success: false, message: "sync-bad" })
-    const errSpy = vi.spyOn(console, "error")
-    await runScheduled(HYPERDRIVE_BILLING, DAILY_CRON)
-    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("provider sync failed"), "sync-bad")
-  })
-
-  it("swallows a thrown provider sync error", async () => {
-    deps.syncUsageRollups.mockRejectedValue(new Error("sync-throw"))
-    await expect(runScheduled(HYPERDRIVE_BILLING, DAILY_CRON)).resolves.toBeUndefined()
-    expect(endMock).toHaveBeenCalled()
   })
 
   it("never throws when connect fails, and reports the error", async () => {

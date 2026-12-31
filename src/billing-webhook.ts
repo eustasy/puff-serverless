@@ -20,6 +20,7 @@ import type { EmitContext } from "./hooks/types.js"
 import { syncSubscriptionItems } from "./app-subscriptions.js"
 import { isClosedSubscription, type ProviderSubscription } from "./billing.js"
 import { mapStripeSubscription } from "./billing-stripe.js"
+import { readMeteredSubscription, settleMonths } from "./metering.js"
 
 const PROVIDER = "stripe"
 
@@ -179,6 +180,9 @@ async function syncSubscription(
   if (!shouldStore(stored, sub)) return
   const subscription_uuid = stored?.subscription_uuid ?? crypto.randomUUID()
   if (stored && stored.provider_subscription_id !== sub.id) {
+    // What the old one still owes for metered use is worked out from this row, which is about to change.
+    const ended = await readMeteredSubscription(dbClient, app_uuid, org_uuid)
+    if (ended) await settleMonths(dbClient, ended, new Date())
     await dbClient.query("DELETE FROM subscription_items WHERE subscription_uuid = $1", [subscription_uuid])
   }
 

@@ -91,7 +91,8 @@ function fakeProvider(over: Partial<BillingProvider> = {}): BillingProvider {
     })),
     updateCustomer: vi.fn(async () => {}),
     getPrice: vi.fn(async () => providerPrice),
-    recordMeterEvent: vi.fn(async () => {}),
+    createInvoiceItem: vi.fn(async () => ({ id: "ii_1" })),
+    createInvoice: vi.fn(async () => ({ id: "in_1", itemIds: [] })),
     verifyWebhookSignature: vi.fn(async () => true),
     ...over,
   }

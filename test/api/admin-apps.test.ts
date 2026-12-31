@@ -23,6 +23,9 @@ const secretsList = await import("../../functions/api/admin/apps/[app_uuid]/secr
 const secretsCreate = await import("../../functions/api/admin/apps/[app_uuid]/secrets/create.js")
 const secretsExpire = await import("../../functions/api/admin/apps/[app_uuid]/secrets/expire.js")
 const secretsRevoke = await import("../../functions/api/admin/apps/[app_uuid]/secrets/revoke.js")
+const metersList = await import("../../functions/api/admin/apps/[app_uuid]/meters/list.js")
+const metersSet = await import("../../functions/api/admin/apps/[app_uuid]/meters/set.js")
+const metersRemove = await import("../../functions/api/admin/apps/[app_uuid]/meters/remove.js")
 const licensingRead = await import("../../functions/api/admin/apps/[app_uuid]/licensing/read.js")
 const licensingSet = await import("../../functions/api/admin/apps/[app_uuid]/licensing/set.js")
 const licensingRemove = await import("../../functions/api/admin/apps/[app_uuid]/licensing/remove.js")
@@ -75,6 +78,16 @@ const price = {
   price_bands: bands,
 }
 const priceForm = { tier: "pro", provider_price_id: "price_1" }
+const meterForm = {
+  metric: "storage_gb",
+  label: "Storage",
+  unit: "GB",
+  meter_type: "level",
+  unit_cents: "20",
+  block_size: "1000",
+  block_cents: "10000",
+  trial_allowance: "2",
+}
 const tierForm = { kind: "tier", name: "pro", value: "Pro", tier_kind: "seat", default_pool: "" }
 const tierRow = { app_uuid: "a1", tier: "pro", label: "Pro", kind: "seat", default_pool: null }
 
@@ -83,8 +96,11 @@ const appDb = (row: AppRow = app) =>
     .on(/SELECT kind FROM app_tiers/, { rows: [] })
     .on(/FROM app_tiers/, { rows: [tierRow], rowCount: 1 })
     .on(/kv_key LIKE/, { rows: [] })
+    .on(/DELETE FROM app_meters/, { rowCount: 1 })
+    .on(/FROM app_meters/, { rows: [{ ...meterForm, label: "<b>Storage</b>" }] })
     .on(/SELECT 1 FROM app_key_values/, { rows: [{}] })
     .on(/SELECT 1 FROM (billing_pricing|subscriptions|subscription_items|app_assignments)/, { rows: [] })
+    .on(/SELECT currency FROM billing_pricing/, { rows: [{ currency: "usd" }] })
     .on(/SELECT [\s\S]*FROM billing_pricing\s+WHERE app_uuid = \$1/, { rows: [price] })
     .on(/DELETE FROM (app_key_values|billing_pricing)/, { rowCount: 1 })
     .on(/FROM apps/, { rows: [row] })
@@ -185,6 +201,9 @@ const APP_ENDPOINTS: [string, unknown, Record<string, string> | undefined][] = [
   ["pricing/list", pricingList.onRequestGet, undefined],
   ["pricing/set", pricingSet.onRequestPost, priceForm],
   ["pricing/remove", pricingRemove.onRequestPost, { tier: "pro" }],
+  ["meters/list", metersList.onRequestGet, undefined],
+  ["meters/set", metersSet.onRequestPost, meterForm],
+  ["meters/remove", metersRemove.onRequestPost, { metric: "storage_gb" }],
 ]
 
 describe("every app endpoint", () => {
@@ -409,6 +428,40 @@ describe("pricing", () => {
   })
 })
 
+describe("metered charges", () => {
+  it("shows prices in words, escaped", async () => {
+    const { body } = await run(metersList.onRequestGet, appDb())
+    expect(body).toContain("$0.20 per GB, or $100.00 per 1,000 GB")
+    expect(body).toContain("&lt;b&gt;Storage&lt;/b&gt;")
+    expect(body).not.toContain("<b>Storage")
+  })
+
+  it("needs a price first", async () => {
+    const db = new FakeDb()
+      .on(/FROM apps/, { rows: [app] })
+      .on(/FROM app_meters/, { rows: [] })
+      .on(/FROM billing_pricing/, { rows: [] })
+    const { body } = await run(metersList.onRequestGet, db)
+    expect(body).toContain("Set a price for a tier before adding a metered charge.")
+    expect(body).not.toContain("<form")
+    expect((await run(metersSet.onRequestPost, db, meterForm)).status).toBe(409)
+  })
+
+  it.each([
+    [metersSet.onRequestPost, "app.meter.set"],
+    [metersRemove.onRequestPost, "app.meter.removed"],
+  ])("saves, audits and refreshes", async (handler, event_type) => {
+    const { response } = await run(handler, appDb(), meterForm)
+    expect(response.headers.get("HX-Trigger")).toBe("appMetersChanged")
+    expect(mocks.emitFromContext.mock.calls[0]![1]).toMatchObject({ event_type, event_metadata: { metric: "storage_gb" } })
+  })
+
+  it("rejects a block that is not cheaper, and a removal that names nothing", async () => {
+    expect((await run(metersSet.onRequestPost, appDb(), { ...meterForm, block_cents: "20000" })).status).toBe(400)
+    expect((await run(metersRemove.onRequestPost, appDb(), {})).status).toBe(400)
+  })
+})
+
 describe("when the audit entry for a new secret cannot be written", () => {
   it.each([
     ["create", create.onRequestPost, { ...details, client_id: "my-app" }, "appsChanged"],
@@ -446,6 +499,9 @@ describe("unsupported methods", () => {
     [pricingList, "GET"],
     [pricingSet, "POST"],
     [pricingRemove, "POST"],
+    [metersList, "GET"],
+    [metersSet, "POST"],
+    [metersRemove, "POST"],
   ])("returns 405 with the allowed method", async (module, allow) => {
     const { response, status } = await run(module.onRequest, new FakeDb())
     expect(status).toBe(405)

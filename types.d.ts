@@ -392,6 +392,22 @@ declare global {
     price_bands: { up_to: number | null; unit_cents: string; flat_cents: string }[]
   }
 
+  interface AppMeterRow {
+    app_uuid: string
+    metric: string
+    label: string
+    unit: string
+    /** `total` adds up a month's reports; `level` averages each day's highest. */
+    meter_type: "total" | "level"
+    unit_cents: string
+    block_size: string | null
+    block_cents: number | null
+    /** How much a free trial may use, or null when none is set. */
+    trial_allowance: string | null
+    /** `YYYY-MM-DD`. Nothing before this day is charged for. */
+    created_day: string
+  }
+
   interface UsageEventRow {
     event_uuid: string
     app_uuid: string
@@ -410,7 +426,8 @@ declare global {
     metric: string
     day: Date
     quantity: string
-    synced_at: Date | null
+    /** The highest single report that day. */
+    max_quantity: string
   }
 
   interface AuditEventRow {

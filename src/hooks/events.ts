@@ -62,6 +62,8 @@ export const EVENTS = {
   APP_LICENSING_SET: "app.licensing.set",
   APP_LICENSING_REMOVED: "app.licensing.removed",
   APP_PRICING_SET: "app.pricing.set",
+  APP_METER_REMOVED: "app.meter.removed",
+  APP_METER_SET: "app.meter.set",
   APP_PRICING_REMOVED: "app.pricing.removed",
 
   OAUTH_SIGNING_KEY_ROTATED: "oauth.signing_key.rotated",
@@ -81,6 +83,7 @@ export const EVENTS = {
   BILLING_SUBSCRIPTION_RESUMED: "billing.subscription.resumed",
   BILLING_SUBSCRIPTION_UPDATED: "billing.subscription.updated",
   BILLING_UNDER_LICENSED: "billing.under_licensed",
+  BILLING_USAGE_CHARGED: "billing.usage.charged",
   BILLING_USAGE_RECORDED: "billing.usage.recorded",
 } as const
 
@@ -152,6 +155,8 @@ export const DEFAULT_SEVERITY: Record<EventType, HookSeverity> = {
   "app.licensing.set": "notice",
   "app.licensing.removed": "notice",
   "app.pricing.set": "notice",
+  "app.meter.removed": "notice",
+  "app.meter.set": "notice",
   "app.pricing.removed": "notice",
   "oauth.signing_key.rotated": "alert",
   "oauth.signing_key.rotation.failed": "critical",
@@ -170,5 +175,6 @@ export const DEFAULT_SEVERITY: Record<EventType, HookSeverity> = {
   "billing.subscription.resumed": "notice",
   "billing.subscription.updated": "notice",
   "billing.under_licensed": "warning",
+  "billing.usage.charged": "notice",
   "billing.usage.recorded": "debug",
 }

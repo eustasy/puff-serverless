@@ -282,30 +282,49 @@ describe("provider REST methods (fetch)", () => {
     expect(calls[0].url).toBe("https://api.stripe.com/v1/billing_portal/sessions")
   })
 
-  it("records a meter event with a timestamp and identifier", async () => {
-    const calls = stubStripe([{ json: {} }])
+  const charge = { amountCents: 6000, currency: "usd", description: "Storage", idempotencyKey: "k1" }
+  const sentTo = (calls: ReturnType<typeof stubStripe>) =>
+    calls.map(({ url, init }) => ({
+      path: url.replace("https://api.stripe.com/v1/", ""),
+      key: (init.headers as Record<string, string>)["Idempotency-Key"],
+      body: Object.fromEntries(new URLSearchParams(init.body as string)),
+    }))
+
+  it("adds an invoice item to a subscription", async () => {
+    const calls = stubStripe([{ json: { id: "ii_1" } }])
     const provider = createStripeProvider(STRIPE_ENV)
-    await provider.recordMeterEvent({
-      eventName: "api_calls",
-      customerId: "cus_1",
-      value: 42,
-      identifier: "rollup-1",
-      timestamp: 1_700_000_000,
-    })
-    expect(calls[0].url).toBe("https://api.stripe.com/v1/billing/meter_events")
-    const headers = calls[0].init.headers as Record<string, string>
-    expect(headers["Idempotency-Key"]).toBe("rollup-1")
-    const body = new URLSearchParams(calls[0].init.body as string)
-    expect(body.get("payload[value]")).toBe("42")
-    expect(body.get("timestamp")).toBe("1700000000")
+    expect(await provider.createInvoiceItem({ customerId: "cus_1", subscriptionId: "sub_1", ...charge })).toEqual({ id: "ii_1" })
+    const body = { customer: "cus_1", subscription: "sub_1", amount: "6000", currency: "usd", description: "Storage" }
+    expect(sentTo(calls)).toEqual([{ path: "invoiceitems", key: "k1", body }])
   })
 
-  it("records a meter event without a timestamp", async () => {
-    const calls = stubStripe([{ json: {} }])
+  it("invoices charges by name on a draft, and collects only once all are on it", async () => {
+    const calls = stubStripe([{ json: { id: "in_1" } }, { json: { id: "ii_1" } }, { json: { id: "ii_2" } }, { json: {} }])
     const provider = createStripeProvider(STRIPE_ENV)
-    await provider.recordMeterEvent({ eventName: "api_calls", customerId: "cus_1", value: 1, identifier: "rollup-2" })
-    const body = new URLSearchParams(calls[0].init.body as string)
-    expect(body.has("timestamp")).toBe(false)
+    const charges = [charge, { ...charge, idempotencyKey: "k2" }]
+    const result = await provider.createInvoice({ customerId: "cus_1", idempotencyKey: "inv", charges })
+    expect(result).toEqual({ id: "in_1", itemIds: ["ii_1", "ii_2"] })
+    const sent = sentTo(calls)
+    expect(sent.map(({ path, key }) => [path, key])).toEqual([
+      ["invoices", "inv"],
+      ["invoiceitems", "k1"],
+      ["invoiceitems", "k2"],
+      ["invoices/in_1/finalize", "inv:finalize"],
+    ])
+    expect(sent[0]!.body).toMatchObject({
+      customer: "cus_1",
+      currency: "usd",
+      auto_advance: "false",
+      pending_invoice_items_behavior: "exclude",
+    })
+    expect(sent[1]!.body).toMatchObject({ invoice: "in_1", amount: "6000" })
+    expect(sent[3]!.body).toEqual({ auto_advance: "true" })
+  })
+
+  it("reads when a subscription ended, not when that was requested", () => {
+    const at = (raw: object) => mapStripeSubscription({ id: "sub_1", ...raw }).canceled_at?.getTime()
+    expect(at({ canceled_at: 100, ended_at: 200 })).toBe(200_000)
+    expect(at({ canceled_at: 100, ended_at: null })).toBe(100_000)
   })
 
   it("throws a StripeError carrying the API error message on a non-2xx response", async () => {
