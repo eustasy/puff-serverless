@@ -14,8 +14,9 @@ goes up without a billing admin accepting it, or it uses more than it pays for w
 
 - An organisation can see the available apps with their tiers and prices, subscribe, cancel, and subscribe again.
 - An organisation can give an app to groups, teams and individual people, choosing a tier for each.
-- An organisation pays for the seats its billing admins have accepted. Using more is allowed, and warns them that they are under-licensed.
-- A price is either per seat or for the whole organisation.
+- An organisation pays for the quantity its billing admins have accepted. Using more is allowed, and warns them that they are
+  under-licensed.
+- Seats limit unique users in a month. Floating licences limit users at the same time.
 - Every sign-in and token refresh checks the subscription and the access list.
 
 ## Non-goals
@@ -23,6 +24,7 @@ goes up without a billing admin accepting it, or it uses more than it pays for w
 - Custom groups. Teams already cover this.
 - A page for fine-grained app permissions (`perm:*`). The endpoints stay as they are. A permission granted to a person in one organisation
   still applies in their others.
+- A fixed price for a whole organisation. Having enough seats and giving access to Everyone does the same job.
 - Charging for, or cutting off, organisations that stay under-licensed. That comes later; this records what it will need.
 - Failed-payment and renewal emails, and the Phase 11 redesign.
 - Restricting free (`none`) apps. They stay open to anyone.
@@ -57,48 +59,58 @@ goes up without a billing admin accepting it, or it uses more than it pays for w
 - Everyone does not include guests. They are added through Guests, a team, or by name.
 - A person who leaves the organisation or team loses the access that came from it.
 
-## Tiers and prices
+## App types
 
-Each price has a unit: `seat` or `org`. The unit cannot change while a live subscription uses the price.
+| App mode   | What is limited         | What the organisation pays                |
+| ---------- | ----------------------- | ----------------------------------------- |
+| `none`     | Nothing                 | Nothing                                   |
+| `seat`     | Unique users in a month | Tier price x accepted seats               |
+| `floating` | Users at the same time  | Tier price x accepted pool size           |
+| `usage`    | Nothing                 | The metered price, from the app's reports |
 
-| App mode   | What the organisation controls             | What it pays                                                                   |
-| ---------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
-| `seat`     | The access list, with a tier on each entry | `seat` price: the accepted number of people. `org` price: once, for any number |
-| `floating` | The access list, and a pool size per tier  | `seat` price only: the accepted pool size                                      |
-| `usage`    | The access list, on one tier               | The metered price, from the usage the app reports                              |
-
-- Tiers can be mixed freely on `seat` and `floating` apps. Each tier is a separate line on one subscription.
-- A person is on one tier and counted once per app, however many entries cover them. A personal entry beats a team, and a team beats a
-  group. Between two of the same kind, the more expensive tier wins.
-- A full floating pool still refuses new sign-ins. The organisation can raise the pool at once, which leaves it under-licensed until a
-  billing admin accepts the new size. The operator's default pool is the starting size.
+- Every entry on the access list has a tier. Tiers can be mixed on `seat` and `floating` apps, and each is a separate line on one
+  subscription.
+- A person is on one tier per app. A personal entry beats a team, and a team beats a group. Between two of the same kind, the more expensive
+  tier wins.
 - Usage apps have one tier per organisation. Usage is reported for the whole organisation, so two tiers would both charge for all of it.
 - An app's prices must share a currency and billing interval, so that they fit on one subscription.
 
-## Accepted seats and warnings
+### Seats
 
-Each tier has an **accepted quantity**, which is what Stripe bills. Only an owner or billing member (`org:billing:write`) can change it. It
-starts as the number in use at checkout.
+- A person uses a seat the first time they are issued a token for the app in a calendar month (UTC). Being on the access list does not use
+  one.
+- Each person counts once a month. If they change tier during the month, they count on the more expensive one.
+- Removing someone does not free their seat until the next month. Counts start again each month, on yearly plans too.
 
-- **In use** is the number of people on the tier, or the pool size for floating apps. It is always worked out from the current access list.
+### Floating
+
+- The organisation sets a pool size per tier, starting from the operator's default. A full pool refuses new sign-ins.
+- Owners and admins can raise the pool at once. That leaves it under-licensed until a billing admin accepts the new size.
+
+## Accepted quantities and warnings
+
+Each tier has an **accepted quantity**, which is what Stripe bills. Only an owner or billing member (`org:billing:write`) can change it.
+They choose the first one at checkout, where it is filled in with the number of people on the access list, or the pool size.
+
+- **In use** is the unique users this month, or the pool size for floating apps.
 - When more are in use than accepted, everyone keeps their access and the tier is **under-licensed**. The bill does not change.
-- Accepting the higher number updates Stripe and is charged pro rata from that moment: on the next invoice for monthly prices, and straight
+- Accepting a higher number updates Stripe and is charged pro rata from that moment: on the next invoice for monthly prices, and straight
   away for yearly ones. Earlier use is not charged.
-- If Stripe refuses or cannot be reached, nothing is accepted and the page says so.
-- Removing people does not lower the bill. A billing admin can lower the accepted number, but not below the number in use.
-- A tier first used after subscribing starts with nothing accepted. A whole-organisation price needs accepting once. Metered prices need no
-  accepting.
+- If Stripe refuses, the payment fails or Stripe cannot be reached, nothing is accepted and the page says so. The existing subscription is
+  not affected.
+- A billing admin can lower the accepted number, but not below the number in use. Nothing lowers it automatically.
+- A tier first used after subscribing starts with nothing accepted. Metered prices need no accepting.
 
 ### Warnings
 
 - Going under-licensed warns everyone with the owner or billing role, by email and with a notice on the app and billing pages.
 - The warning names the app and tier, the accepted and actual numbers, and what accepting would add to the bill. It links to the app page,
   where they can accept the higher number or remove access.
-- One email is sent when a tier first goes over, then at most one a day while the number keeps rising. The notice stays until the tier is
+- At most one email a day is sent for each tier, and only when the number over is higher than last time. The notice stays until the tier is
   back in balance.
-- Use is rechecked after any change to the access list, pool sizes, roles, or organisation and team membership. The existing hourly job
-  rechecks every live subscription and sends any warning still due.
-- A failed check or email never blocks the change that caused it.
+- Use is checked when a new seat is used and when a pool size or accepted quantity changes. The existing hourly job rechecks every live
+  subscription and sends any warning still due.
+- A failed check or email never blocks the sign-in or change that caused it.
 
 ### For cutting off arrears later
 
@@ -122,16 +134,18 @@ Access
   sam@example.com       person                [Pro v]     [Remove]
   [Choose a group, team or person v]  [Basic v]  [Add]
 
-Seats                 In use   Accepted   Per month
-  Basic               40       40         $400.00
-  Pro                 13       10         $300.00    3 over   [Accept 13 for $390.00]
+Seats this month      Used   Accepted   Per month
+  Basic               31     40         $400.00
+  Pro                 13     10         $300.00    3 over   [Accept 13 for $390.00]
+
+  52 people have access.
 ```
 
-- Before subscribing, the organisation builds its access list and sees the number of people on each tier and the cost. **Subscribe** then
-  opens Stripe checkout with those quantities. Nobody gets access until payment is confirmed.
+- Before subscribing, the organisation builds its access list. **Subscribe** asks for a quantity for each tier, shows the cost, then opens
+  Stripe checkout. Nobody gets access until payment is confirmed.
 - Owners and billing members can subscribe, cancel and accept seats (`org:billing:write`).
-- Owners and admins can change the access list and pool sizes (`org:entitlements:write`). They, and anyone who can add people to a listed
-  team, can take a tier over what is accepted.
+- Owners and admins can change the access list and pool sizes (`org:entitlements:write`).
+- People added to a listed team get access with it, so a team manager can take a tier over what is accepted.
 - Admins and billing members can see everything on the page. Members and guests cannot.
 - After checkout, the page shows that payment is being confirmed until Stripe's webhook arrives.
 - An app with no prices is listed as not available to buy. A subscription to an app that is later disabled can still be cancelled from
@@ -143,10 +157,10 @@ Seats                 In use   Accepted   Per month
   and grantee.
 - `subscription_items`: subscription, tier, Stripe item ID, accepted quantity, and when and at what number the last warning was sent.
   Replaces `subscriptions.tier`.
+- `app_seat_usage`: organisation, app, person, month and tier. Kept for 400 days.
 - `seat_shortfalls`: subscription, tier, day, and the highest number over that day.
 - `app_pools`: organisation, app, tier and pool size. Replaces the `license:floating:max` setting on organisations.
 - `app_floating_sessions.tier`: which pool a session is using.
-- `billing_pricing.price_unit`: `seat` or `org`.
 - `license:tier` grants are no longer read or accepted.
 
 A tier or price cannot be removed while an access list or live subscription uses it. There is no migration: Puff is in alpha.
@@ -174,14 +188,15 @@ After access is removed, an access token already issued works until it expires, 
 - An organisation whose subscription is cancelled or incomplete can subscribe again. The access list is kept.
 - A late event from an old subscription cannot overwrite a newer one. If two checkouts are both paid, the second is logged for the operator
   to refund.
+- Changing quantities uses Stripe's `error_if_incomplete`, so a declined charge cannot push a paid-up subscription into arrears.
 - Emptying the access list does not end the subscription or its bill. The page says so and offers to cancel.
 - The billing page shows app names instead of UUIDs, each tier's accepted quantity, and any shortfall.
 
 ## Testing
 
-- Unit tests for each grantee kind, overlapping entries, mixed tiers, team growth, going under-licensed (the bill is unchanged, who is
-  warned, how often, and a failed email), accepting and lowering, a failed Stripe call, resubscribing, late webhooks, and each role's
-  permissions.
+- Unit tests for each grantee kind, overlapping entries, mixed tiers, unique users across a month end, a tier change mid-month, going
+  under-licensed (the bill is unchanged, who is warned, how often, and a failed email), accepting and lowering, a failed Stripe call,
+  resubscribing, late webhooks, and each role's permissions.
 - A test for each sign-in gap above, written to fail first.
 - An HTTP run against a local CockroachDB with Stripe faked. A real test-mode checkout, and accepting more seats on a mixed-tier
   subscription are manual steps before release.
