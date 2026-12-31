@@ -85,7 +85,7 @@ const appDb = (row: AppRow = app) =>
     .on(/kv_key LIKE/, { rows: [] })
     .on(/SELECT 1 FROM app_key_values/, { rows: [{}] })
     .on(/SELECT 1 FROM (billing_pricing|subscriptions|subscription_items|app_assignments)/, { rows: [] })
-    .on(/FROM billing_pricing\s+WHERE app_uuid = \$1 ORDER BY/, { rows: [price] })
+    .on(/SELECT [\s\S]*FROM billing_pricing\s+WHERE app_uuid = \$1/, { rows: [price] })
     .on(/DELETE FROM (app_key_values|billing_pricing)/, { rowCount: 1 })
     .on(/FROM apps/, { rows: [row] })
     .on(/UPDATE apps/, { rowCount: 1 })
@@ -366,10 +366,10 @@ describe("licensing", () => {
 })
 
 describe("pricing", () => {
-  it("shows prices read from Stripe and says existing subscriptions are unaffected", async () => {
+  it("shows prices read from Stripe and says when they are fixed", async () => {
     const { body } = await run(pricingList.onRequestGet, appDb())
     expect(body).toContain("$30.00 each")
-    expect(body).toContain("Existing subscriptions keep their current Stripe price.")
+    expect(body).toContain("A price cannot be replaced while a subscription uses it.")
     expect(body).toContain('<option value="pro">')
   })
 
@@ -404,7 +404,7 @@ describe("pricing", () => {
   })
 
   it("passes a refusal through", async () => {
-    const db = new FakeDb().on(/FROM apps/, { rows: [app] }).on(/FROM subscriptions/, { rows: [{}] })
+    const db = new FakeDb().on(/FROM apps/, { rows: [app] }).on(/FROM app_assignments/, { rows: [{}] })
     expect((await run(pricingRemove.onRequestPost, db, { tier: "pro" })).status).toBe(409)
   })
 })

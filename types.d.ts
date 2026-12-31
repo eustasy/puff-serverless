@@ -342,13 +342,23 @@ declare global {
     provider: string
     provider_subscription_id: string
     status: "trialing" | "active" | "past_due" | "canceled" | "paused" | "incomplete"
-    tier: string
     current_period_start: Date
     current_period_end: Date
     cancel_at: Date | null
     canceled_at: Date | null
     trial_end: Date | null
     created_at: Date
+  }
+
+  // One line of a subscription. `accepted_quantity` is what the provider bills;
+  // `warned_*` record the last under-licensed email.
+  interface SubscriptionItemRow {
+    subscription_uuid: string
+    tier: string
+    provider_item_id: string
+    accepted_quantity: number
+    warned_at: Date | null
+    warned_over: number
   }
 
   interface InvoiceRow {

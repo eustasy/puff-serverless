@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from "vitest"
 import {
   cancelSubscription,
-  createSubscription,
   ensureCustomer,
   getCustomer,
   getInvoice,
@@ -14,8 +13,6 @@ import {
   reconcileBillingEmails,
   resolveBillingEmail,
   setBillingEmailOverride,
-  startSubscriptionCheckout,
-  updateSubscription,
   type BillingProvider,
   type ProviderPrice,
   type ProviderSubscription,
@@ -38,6 +35,8 @@ const providerSub: ProviderSubscription = {
   trial_end: null,
   cancel_at: null,
   canceled_at: null,
+  created_at: new Date("2026-05-01T00:00:00Z"),
+  items: [],
 }
 
 const pricingRow: BillingPricingRow = {
@@ -58,7 +57,6 @@ const subRow: SubscriptionRow = {
   provider: "stripe",
   provider_subscription_id: "sub_ext",
   status: "active",
-  tier: "pro",
   current_period_start: new Date("2026-05-01T00:00:00Z"),
   current_period_end: new Date("2026-06-01T00:00:00Z"),
   cancel_at: null,
@@ -82,8 +80,7 @@ function fakeProvider(over: Partial<BillingProvider> = {}): BillingProvider {
   return {
     name: "stripe",
     createCustomer: vi.fn(async () => ({ id: "cus_ext" })),
-    createSubscription: vi.fn(async () => providerSub),
-    updateSubscription: vi.fn(async () => providerSub),
+    setItemQuantity: vi.fn(async () => providerSub),
     cancelSubscription: vi.fn(async () => providerSub),
     createCheckoutSession: vi.fn(async () => ({
       id: "cs_1",
@@ -274,7 +271,7 @@ describe("reconcileBillingEmails", () => {
 describe("listSubscriptions", () => {
   it("returns the rows for an org", async () => {
     const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*ORDER BY created_at/, { rows: [subRow] })
+    db.on(/FROM subscriptions s/, { rows: [subRow] })
     const result = await listSubscriptions(db.client, "org-1")
     expect(result).toEqual({
       success: true,
@@ -290,99 +287,6 @@ describe("getSubscriptionForApp", () => {
     db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
     const result = await getSubscriptionForApp(db.client, "org-1", "app-1")
     expect(result).toEqual({ success: true, subscription: null, status: 200 })
-  })
-})
-
-describe("createSubscription", () => {
-  it("rejects when the org already has a subscription for the app", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [subRow] })
-    const result = await createSubscription(db.client, fakeProvider(), {
-      org_uuid: "org-1",
-      app_uuid: "app-1",
-      tier: "pro",
-      customerId: "cus_ext",
-    })
-    expect(result).toMatchObject({ success: false, status: 409 })
-  })
-
-  it("rejects when the tier has no pricing", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, { rows: [] })
-    const result = await createSubscription(db.client, fakeProvider(), {
-      org_uuid: "org-1",
-      app_uuid: "app-1",
-      tier: "pro",
-      customerId: "cus_ext",
-    })
-    expect(result).toMatchObject({ success: false, status: 400 })
-  })
-
-  it("creates at the provider and inserts the row", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    db.on(/INSERT INTO subscriptions/, { rows: [subRow] })
-    const provider = fakeProvider()
-    const result = await createSubscription(db.client, provider, {
-      org_uuid: "org-1",
-      app_uuid: "app-1",
-      tier: "pro",
-      customerId: "cus_ext",
-      trialDays: 14,
-    })
-    expect(result).toEqual({ success: true, subscription: subRow, status: 201 })
-    expect(provider.createSubscription).toHaveBeenCalledOnce()
-  })
-
-  it("maps a provider failure to a 502 envelope", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    const provider = fakeProvider({
-      createSubscription: vi.fn(async () => {
-        throw new Error("card_declined")
-      }),
-    })
-    const result = await createSubscription(db.client, provider, {
-      org_uuid: "org-1",
-      app_uuid: "app-1",
-      tier: "pro",
-      customerId: "cus_ext",
-    })
-    expect(result).toMatchObject({ error: true, status: 502 })
-  })
-})
-
-describe("updateSubscription", () => {
-  it("returns 404 when the subscription is missing", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*WHERE subscription_uuid = \$1/, {
-      rows: [],
-    })
-    const result = await updateSubscription(db.client, fakeProvider(), {
-      subscription_uuid: "s-x",
-      newTier: "pro",
-    })
-    expect(result).toMatchObject({ success: false, status: 404 })
-  })
-
-  it("updates the provider and the row", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*WHERE subscription_uuid = \$1/, {
-      rows: [subRow],
-    })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    db.on(/UPDATE subscriptions/, { rows: [{ ...subRow, tier: "pro" }] })
-    const provider = fakeProvider()
-    const result = await updateSubscription(db.client, provider, {
-      subscription_uuid: "s-1",
-      newTier: "pro",
-      prorationBehavior: "always_invoice",
-    })
-    expect(result).toMatchObject({ success: true, status: 200 })
-    expect(provider.updateSubscription).toHaveBeenCalledOnce()
   })
 })
 
@@ -411,42 +315,6 @@ describe("cancelSubscription", () => {
     expect(provider.cancelSubscription).toHaveBeenCalledWith("sub_ext", {
       immediately: true,
     })
-  })
-})
-
-describe("startSubscriptionCheckout", () => {
-  it("returns a checkout URL on the happy path", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    const result = await startSubscriptionCheckout(db.client, fakeProvider(), {
-      org_uuid: "org-1",
-      app_uuid: "app-1",
-      tier: "pro",
-      customerId: "cus_ext",
-      successUrl: "https://app/success",
-      cancelUrl: "https://app/cancel",
-    })
-    expect(result).toMatchObject({
-      success: true,
-      checkoutUrl: "https://checkout.example/cs_1",
-      sessionId: "cs_1",
-      status: 200,
-    })
-  })
-
-  it("rejects when a subscription already exists", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [subRow] })
-    const result = await startSubscriptionCheckout(db.client, fakeProvider(), {
-      org_uuid: "org-1",
-      app_uuid: "app-1",
-      tier: "pro",
-      customerId: "cus_ext",
-      successUrl: "https://app/success",
-      cancelUrl: "https://app/cancel",
-    })
-    expect(result).toMatchObject({ success: false, status: 409 })
   })
 })
 
@@ -715,77 +583,6 @@ describe("reconcileBillingEmails (skip & error paths)", () => {
   })
 })
 
-describe("createSubscription (error paths)", () => {
-  it("propagates the existing-subscription lookup error", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, pgError("XX000"))
-    const r = await createSubscription(db.client, fakeProvider(), { org_uuid: "org-1", app_uuid: "app-1", tier: "pro", customerId: "cus" })
-    expect(r).toMatchObject({ error: true, status: 500 })
-  })
-
-  it("propagates the pricing lookup error", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, pgError("XX000"))
-    const r = await createSubscription(db.client, fakeProvider(), { org_uuid: "org-1", app_uuid: "app-1", tier: "pro", customerId: "cus" })
-    expect(r).toMatchObject({ error: true, status: 500 })
-  })
-
-  it("surfaces an insert failure as a 500 (catch)", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    db.on(/INSERT INTO subscriptions/, pgError("XX000"))
-    const r = await createSubscription(db.client, fakeProvider(), { org_uuid: "org-1", app_uuid: "app-1", tier: "pro", customerId: "cus" })
-    expect(r).toMatchObject({ error: true, status: 500 })
-  })
-})
-
-describe("updateSubscription (error paths)", () => {
-  it("propagates the subscription lookup error", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*WHERE subscription_uuid = \$1/, pgError("XX000"))
-    const r = await updateSubscription(db.client, fakeProvider(), { subscription_uuid: "s-1", newTier: "pro" })
-    expect(r).toMatchObject({ error: true, status: 500 })
-  })
-
-  it("propagates the pricing lookup error", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*WHERE subscription_uuid = \$1/, { rows: [subRow] })
-    db.on(/FROM billing_pricing/, pgError("XX000"))
-    const r = await updateSubscription(db.client, fakeProvider(), { subscription_uuid: "s-1", newTier: "pro" })
-    expect(r).toMatchObject({ error: true, status: 500 })
-  })
-
-  it("rejects with 400 when the new tier has no pricing", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*WHERE subscription_uuid = \$1/, { rows: [subRow] })
-    db.on(/FROM billing_pricing/, { rows: [] })
-    const r = await updateSubscription(db.client, fakeProvider(), { subscription_uuid: "s-1", newTier: "enterprise" })
-    expect(r).toMatchObject({ success: false, status: 400 })
-  })
-
-  it("maps a provider failure to a 502", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*WHERE subscription_uuid = \$1/, { rows: [subRow] })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    const r = await updateSubscription(db.client, fakeProvider({ updateSubscription: throwing() }), {
-      subscription_uuid: "s-1",
-      newTier: "pro",
-    })
-    expect(r).toMatchObject({ error: true, status: 502 })
-  })
-
-  it("surfaces the UPDATE failure as a 500 (catch)", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*WHERE subscription_uuid = \$1/, { rows: [subRow] })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    db.on(/UPDATE subscriptions/, pgError("XX000"))
-    const r = await updateSubscription(db.client, fakeProvider(), { subscription_uuid: "s-1", newTier: "pro" })
-    expect(r).toMatchObject({ error: true, status: 500 })
-  })
-})
-
 describe("cancelSubscription (error paths)", () => {
   it("propagates the subscription lookup error", async () => {
     const db = new FakeDb()
@@ -820,38 +617,6 @@ describe("cancelSubscription (error paths)", () => {
   })
 })
 
-describe("startSubscriptionCheckout (error paths)", () => {
-  const ok = { org_uuid: "org-1", app_uuid: "app-1", tier: "pro", customerId: "cus", successUrl: "https://ok", cancelUrl: "https://no" }
-
-  it("propagates the existing-subscription lookup error", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, pgError("XX000"))
-    expect((await startSubscriptionCheckout(db.client, fakeProvider(), ok)).status).toBe(500)
-  })
-
-  it("propagates the pricing lookup error", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, pgError("XX000"))
-    expect((await startSubscriptionCheckout(db.client, fakeProvider(), ok)).status).toBe(500)
-  })
-
-  it("rejects with 400 when the tier has no pricing", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, { rows: [] })
-    expect((await startSubscriptionCheckout(db.client, fakeProvider(), ok)).status).toBe(400)
-  })
-
-  it("maps a provider failure to a 502", async () => {
-    const db = new FakeDb()
-    db.on(/FROM subscriptions[\s\S]*app_uuid = \$2/, { rows: [] })
-    db.on(/FROM billing_pricing/, { rows: [pricingRow] })
-    const r = await startSubscriptionCheckout(db.client, fakeProvider({ createCheckoutSession: throwing() }), ok)
-    expect(r).toMatchObject({ error: true, status: 502 })
-  })
-})
-
 describe("openBillingPortal (error paths)", () => {
   it("propagates the getCustomer DB error", async () => {
     const db = new FakeDb()
@@ -872,7 +637,13 @@ describe("openBillingPortal (error paths)", () => {
 
 describe("setPricing", () => {
   const input = { tier: "pro", provider_price_id: "price_1" }
-  const dbWith = (tiers: unknown[]) => new FakeDb().on(/FROM app_tiers/, { rows: tiers }).on(/INSERT INTO billing_pricing/, { rowCount: 1 })
+  const dbWith = (tiers: unknown[], prices: unknown[] = [], subscribed: unknown[] = []) =>
+    new FakeDb()
+      .on(/FROM app_tiers/, { rows: tiers })
+      .on(/FROM app_assignments/, { rows: [] })
+      .on(/FROM subscription_items/, { rows: subscribed })
+      .on(/INSERT INTO billing_pricing/, { rowCount: 1 })
+      .on(/FROM billing_pricing/, { rows: prices })
   const priced = (over: Partial<ProviderPrice>) => fakeProvider({ getPrice: vi.fn(async () => ({ ...providerPrice, ...over })) })
   const bands = [
     { up_to: 10, unit_cents: "1000", flat_cents: "0" },
@@ -887,6 +658,25 @@ describe("setPricing", () => {
     const insert = db.calls.find((call) => /INSERT/.test(call.text))!
     expect(insert.text).toMatch(/ON CONFLICT \(app_uuid, tier\)/)
     expect(insert.values.slice(1)).toEqual(["a1", "pro", 1000, "gbp", "year", "price_1", JSON.stringify(bands)])
+  })
+
+  it.each([{ currency: "gbp" }, { billing_interval: "year" }])("refuses to mix with another tier in %j", async (over) => {
+    const other = { tier: "basic", currency: "usd", billing_interval: "month", provider_price_id: "price_0", ...over }
+    const db = dbWith([{}], [other])
+    expect(await setPricing(db.client, fakeProvider(), "a1", input)).toEqual({
+      success: false,
+      message: "All of an app's prices must use the same currency and billing interval.",
+      status: 409,
+    })
+    expect(db.calls.some((call) => /INSERT/.test(call.text))).toBe(false)
+  })
+
+  it("refuses a new price ID while a subscription is billed on the old one", async () => {
+    const own = { tier: "pro", currency: "gbp", billing_interval: "year", provider_price_id: "price_0" }
+    expect((await setPricing(dbWith([{}], [own], [{}]).client, fakeProvider(), "a1", input)).status).toBe(409)
+    expect((await setPricing(dbWith([{}], [own]).client, fakeProvider(), "a1", input)).status).toBe(200)
+    const same = { ...own, provider_price_id: "price_1" }
+    expect((await setPricing(dbWith([{}], [same], [{}]).client, fakeProvider(), "a1", input)).status).toBe(200)
   })
 
   it("rejects a tier the app does not have", async () => {
@@ -928,8 +718,11 @@ describe("setPricing", () => {
 })
 
 describe("removePricing", () => {
-  const dbWith = (subscriptions: unknown[], deleted: number) =>
-    new FakeDb().on(/FROM subscriptions/, { rows: subscriptions }).on(/DELETE FROM billing_pricing/, { rowCount: deleted })
+  const dbWith = (subscriptions: unknown[], deleted: number, assigned: unknown[] = []) =>
+    new FakeDb()
+      .on(/FROM app_assignments/, { rows: assigned })
+      .on(/FROM subscription_items/, { rows: subscriptions })
+      .on(/DELETE FROM billing_pricing/, { rowCount: deleted })
 
   it("removes an unused price", async () => {
     const db = dbWith([], 1)
@@ -937,8 +730,11 @@ describe("removePricing", () => {
     expect(db.calls.find((call) => /DELETE/.test(call.text))!.values).toEqual(["a1", "pro"])
   })
 
-  it("refuses while a subscription on the tier is live", async () => {
-    const db = dbWith([{}], 1)
+  it.each([
+    [[{}], []],
+    [[], [{}]],
+  ])("refuses while the tier is subscribed to or on an access list", async (subscriptions, assigned) => {
+    const db = dbWith(subscriptions, 1, assigned)
     expect((await removePricing(db.client, "a1", "pro")).status).toBe(409)
     expect(db.calls.some((call) => /DELETE/.test(call.text))).toBe(false)
   })
@@ -948,7 +744,7 @@ describe("removePricing", () => {
   })
 
   it("maps a DB error to 500", async () => {
-    const db = new FakeDb().on(/FROM subscriptions/, pgError("08006"))
+    const db = new FakeDb().on(/FROM app_assignments/, pgError("08006"))
     expect((await removePricing(db.client, "a1", "pro")).status).toBe(500)
   })
 })

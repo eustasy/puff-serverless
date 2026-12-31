@@ -47,7 +47,7 @@ export const onRequestGet: Handler<"app_uuid"> = async (context) => {
 
   const options = tiers.tiers.map(({ tier }) => `<option value="${escapeHtml(tier)}">${escapeHtml(tier)}</option>`).join("")
   return htmlResponse(`${table}
-    <p>Saving a tier that already has a price replaces it. Existing subscriptions keep their current Stripe price.</p>
+    <p>Saving a tier that already has a price replaces it. A price cannot be replaced while a subscription uses it.</p>
     <form hx-post="${base}/pricing/set" hx-target="${target}" hx-swap="innerHTML">
       <div class="form-group">
         <label for="pricing-tier">Tier</label>

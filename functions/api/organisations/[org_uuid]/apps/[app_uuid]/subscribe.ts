@@ -1,17 +1,21 @@
-import { ensureCustomer, startSubscriptionCheckout } from "../../../../../../src/billing.js"
+import { startSubscriptionCheckout } from "../../../../../../src/app-subscriptions.js"
+import { ensureCustomer } from "../../../../../../src/billing.js"
 import { createStripeProvider } from "../../../../../../src/billing-stripe.js"
 import { readOrganisation } from "../../../../../../src/organisations.js"
 import { can } from "../../../../../../src/permissions.js"
+import { parseWholeNumber } from "../../../../../../src/utilities/app-validation.js"
 import { methodNotAllowed, resultNegative } from "../../../../../../src/utilities/responses.js"
+
+const QUANTITY_PREFIX = "quantity:"
 
 /**
  * Begins a self-serve subscription checkout for an app. Creates (or reuses) a
  * billing customer for the org, then redirects to a Stripe-hosted checkout
  * session. The subscription row is NOT created here — it is written when the
- * `checkout.session.completed` webhook arrives.
+ * subscription webhook arrives.
  *
  * Form fields:
- *   tier — required; the pricing tier to subscribe to.
+ *   quantity:<tier> — how many of each tier on the access list to pay for.
  */
 export const onRequestPost: Handler<"org_uuid" | "app_uuid"> = async (context) => {
   const orgRoles = context.data.orgRoles ?? []
@@ -20,14 +24,15 @@ export const onRequestPost: Handler<"org_uuid" | "app_uuid"> = async (context) =
   }
 
   const formData = await context.request.formData()
-  const tier = formData.get("tier")
-  if (typeof tier !== "string" || !tier.trim()) {
-    return resultNegative("tier is required.", 400)
-  }
+  // Anything that is not a whole number becomes NaN, which the checkout rejects by tier name.
+  const quantities = Object.fromEntries(
+    [...formData.entries()]
+      .filter(([name]) => name.startsWith(QUANTITY_PREFIX))
+      .map(([name, value]) => [name.slice(QUANTITY_PREFIX.length), parseWholeNumber(String(value), 0) ?? Number.NaN])
+  )
 
   const dbClient = context.data.dbClient!
   const org_uuid = String(context.params.org_uuid)
-  const app_uuid = String(context.params.app_uuid)
 
   // Resolve the app: prefer the middleware-resolved row, fall back to a DB read.
   const app = context.data.app
@@ -70,12 +75,11 @@ export const onRequestPost: Handler<"org_uuid" | "app_uuid"> = async (context) =
 
   const checkoutResult = await startSubscriptionCheckout(dbClient, provider, {
     org_uuid,
-    app_uuid,
-    tier: tier.trim(),
+    app,
+    quantities,
     customerId: customerResult.customer.provider_customer_id,
     successUrl,
     cancelUrl,
-    trialDays: app.app_default_trial_days ?? null,
   })
   if (checkoutResult.error) {
     return resultNegative("Could not start checkout.", checkoutResult.status)

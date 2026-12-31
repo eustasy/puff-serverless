@@ -5,7 +5,7 @@ import { htmlResponse, methodNotAllowed, resultNegative } from "../../../../../s
 
 /**
  * Returns an HTML fragment summarising all subscriptions for this organisation:
- * one row per subscription showing the app UUID, tier, status, and the end of
+ * one row per subscription showing the app, accepted tiers, status, and the end of
  * the current billing period.
  */
 export const onRequestGet: Handler<"org_uuid"> = async (context) => {
@@ -35,8 +35,8 @@ export const onRequestGet: Handler<"org_uuid"> = async (context) => {
     .map(
       (sub) =>
         `<tr>
-          <td>${escapeHtml(sub.app_uuid)}</td>
-          <td>${escapeHtml(sub.tier)}</td>
+          <td>${escapeHtml(sub.app_name)}</td>
+          <td>${escapeHtml(sub.lines)}</td>
           <td>${escapeHtml(sub.status)}</td>
           <td>${escapeHtml(sub.current_period_end.toISOString().slice(0, 10))}</td>
         </tr>`
@@ -48,7 +48,7 @@ export const onRequestGet: Handler<"org_uuid"> = async (context) => {
       <thead>
         <tr>
           <th scope="col">App</th>
-          <th scope="col">Tier</th>
+          <th scope="col">Tiers</th>
           <th scope="col">Status</th>
           <th scope="col">Period ends</th>
         </tr>

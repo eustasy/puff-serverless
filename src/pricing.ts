@@ -15,6 +15,11 @@ export function flatBands(unit_cents: string): PriceBand[] {
   return [{ up_to: null, unit_cents, flat_cents: "0" }]
 }
 
+/** The largest quantity the bands cover, or null when there is no limit. */
+export function maxQuantity(bands: PriceBand[]): number | null {
+  return bands.at(-1)?.up_to ?? null
+}
+
 /**
  * The cost in whole cents, charging each band at its own rate. Throws a
  * RangeError for a quantity that is not a whole number the bands cover.

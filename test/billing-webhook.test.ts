@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest"
+import { describe, it, expect, vi } from "vitest"
 import { handleStripeWebhookEvent, type StripeEvent } from "../src/billing-webhook.js"
 import { FakeDb } from "./helpers/fake-db.js"
 
@@ -15,12 +15,77 @@ function subscriptionEvent(type: string, over: Record<string, unknown> = {}): St
         status: "active",
         current_period_start: PERIOD_START,
         current_period_end: PERIOD_END,
-        metadata: { org_uuid: "org-1", app_uuid: "app-1", tier: "pro" },
+        created: PERIOD_START,
+        metadata: { org_uuid: "org-1", app_uuid: "app-1" },
         ...over,
       },
     },
   }
 }
+
+describe("subscription events against the stored subscription", () => {
+  const items = { data: [{ id: "si_1", price: { id: "price_pro" }, quantity: 12 }] }
+  const dbWith = (stored?: { provider_subscription_id: string; status: string; created_at?: Date }) =>
+    new FakeDb()
+      .on(/INSERT INTO billing_webhook_events/, { rowCount: 1 })
+      .on(/FROM subscriptions[\s\S]*FOR UPDATE/, {
+        rows: stored ? [{ subscription_uuid: "s1", created_at: new Date((PERIOD_START - 60) * 1000), ...stored }] : [],
+      })
+      .on(/INSERT INTO subscriptions/, { rowCount: 1 })
+      .on(/FROM billing_pricing/, { rows: [{ tier: "pro", provider_price_id: "price_pro" }] })
+      .on(/(INSERT INTO|DELETE FROM) subscription_items/, { rowCount: 1 })
+      .on(/INSERT INTO audit_events/, { rowCount: 1 })
+  const send = async (db: FakeDb, over = {}) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.updated", { items, ...over }))
+    const logged = log.mock.calls.flat().map(String).join(" ")
+    log.mockRestore()
+    const wrote = db.calls.filter((c) => /INSERT INTO subscriptions/.test(c.text))
+    const lines = db.calls.filter((c) => /INSERT INTO subscription_items/.test(c.text))
+    return { result, logged, wrote, lines }
+  }
+
+  it("stores the lines of the stored subscription", async () => {
+    const { wrote, lines } = await send(dbWith({ provider_subscription_id: "sub_ext", status: "active" }))
+    expect(wrote[0]!.values[0]).toBe("s1")
+    expect(lines[0]!.values).toEqual(["s1", "pro", "si_1", 12])
+  })
+
+  it("stores a first subscription with its lines", async () => {
+    const { wrote, lines } = await send(dbWith())
+    expect(lines[0]!.values[0]).toBe(wrote[0]!.values[0])
+  })
+
+  it.each(["active", "past_due", "paused"])("ignores another subscription while a %s one exists, and logs both", async (status) => {
+    const { result, logged, wrote, lines } = await send(dbWith({ provider_subscription_id: "sub_other", status }))
+    expect(result).toEqual({ status: 200 })
+    expect([...wrote, ...lines]).toEqual([])
+    expect(logged).toContain("sub_ext")
+    expect(logged).toContain("sub_other")
+  })
+
+  it.each(["canceled", "incomplete"])("replaces a %s subscription and its lines with a newer one", async (status) => {
+    const db = dbWith({ provider_subscription_id: "sub_other", status })
+    const { wrote, lines } = await send(db)
+    expect(wrote).toHaveLength(1)
+    expect(lines).toHaveLength(1)
+    expect(db.calls.some((c) => /DELETE FROM subscription_items/.test(c.text))).toBe(true)
+  })
+
+  it("ignores a late event from a subscription older than the stored one", async () => {
+    const created_at = new Date((PERIOD_START + 60) * 1000)
+    expect((await send(dbWith({ provider_subscription_id: "sub_other", status: "canceled", created_at }))).wrote).toEqual([])
+  })
+
+  it("does not revive a cancelled subscription from a late event", async () => {
+    expect((await send(dbWith({ provider_subscription_id: "sub_ext", status: "canceled" }))).wrote).toEqual([])
+  })
+
+  it("does not replace a closed subscription with one that is not paid for", async () => {
+    const db = dbWith({ provider_subscription_id: "sub_other", status: "canceled" })
+    expect((await send(db, { status: "incomplete" })).wrote).toEqual([])
+  })
+})
 
 describe("handleStripeWebhookEvent", () => {
   it("returns 400 for a malformed event with no id/type", async () => {
@@ -44,7 +109,9 @@ describe("handleStripeWebhookEvent", () => {
   it("upserts a subscription and emits created on subscription.created", async () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
+    db.on(/FROM (subscriptions|billing_pricing)/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, { rows: [], rowCount: 1 })
+    db.on(/DELETE FROM subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
     const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.created"))
@@ -59,7 +126,9 @@ describe("handleStripeWebhookEvent", () => {
   it("emits resumed on customer.subscription.resumed", async () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
+    db.on(/FROM (subscriptions|billing_pricing)/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, { rows: [], rowCount: 1 })
+    db.on(/DELETE FROM subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
     const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.resumed"))
@@ -71,7 +140,9 @@ describe("handleStripeWebhookEvent", () => {
   it("emits paused on customer.subscription.paused", async () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
+    db.on(/FROM (subscriptions|billing_pricing)/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, { rows: [], rowCount: 1 })
+    db.on(/DELETE FROM subscription_items/, { rowCount: 0 })
     db.on(/INSERT INTO audit_events/, { rows: [], rowCount: 1 })
 
     const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.paused", { status: "paused" }))
@@ -166,6 +237,7 @@ describe("handleStripeWebhookEvent", () => {
   it("returns 500 when a dispatch query fails (so the provider retries)", async () => {
     const db = new FakeDb()
     db.on(/INSERT INTO billing_webhook_events/, { rows: [], rowCount: 1 })
+    db.on(/FROM subscriptions/, { rows: [] })
     db.on(/INSERT INTO subscriptions/, new Error("boom"))
     const result = await handleStripeWebhookEvent(db.client, null, subscriptionEvent("customer.subscription.created"))
     expect(result).toEqual({ status: 500 })

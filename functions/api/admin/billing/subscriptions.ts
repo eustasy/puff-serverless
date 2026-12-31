@@ -18,7 +18,7 @@ export const onRequestGet: Handler = async (context) => {
       <th>Organisation</th>
       <th>App</th>
       <th>Status</th>
-      <th>Tier</th>
+      <th>Tiers</th>
       <th>Period end</th>
       <th>Provider sub</th>
     </tr></thead><tbody>`
@@ -28,7 +28,7 @@ export const onRequestGet: Handler = async (context) => {
         <td>${escapeHtml(sub.org_name)}</td>
         <td>${escapeHtml(sub.app_name)}</td>
         <td>${escapeHtml(sub.status)}</td>
-        <td>${escapeHtml(sub.tier)}</td>
+        <td>${escapeHtml(sub.lines)}</td>
         <td>${escapeHtml(new Date(sub.current_period_end).toISOString())}</td>
         <td>${escapeHtml(sub.provider_subscription_id)}</td>
       </tr>`

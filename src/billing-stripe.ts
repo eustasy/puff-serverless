@@ -122,6 +122,7 @@ function unixToDate(value: unknown): Date | null {
 // Maps a raw Stripe Subscription object to our normalised shape. Exported so
 // the webhook handler can reuse the same field mapping.
 export function mapStripeSubscription(raw: Record<string, unknown>): ProviderSubscription {
+  const items = raw.items as { data?: { id: string; price: { id: string }; quantity?: number }[] } | undefined
   return {
     id: String(raw.id),
     status: mapStatus(raw.status),
@@ -130,6 +131,8 @@ export function mapStripeSubscription(raw: Record<string, unknown>): ProviderSub
     trial_end: unixToDate(raw.trial_end),
     cancel_at: unixToDate(raw.cancel_at),
     canceled_at: unixToDate(raw.canceled_at),
+    created_at: unixToDate(raw.created),
+    items: (items?.data ?? []).map((item) => ({ id: item.id, price_id: item.price.id, quantity: item.quantity ?? 1 })),
   }
 }
 
@@ -250,34 +253,14 @@ export function createStripeProvider(env: Env): BillingProvider {
       await stripeRequest(secret, "POST", `/v1/customers/${encodeURIComponent(providerCustomerId)}`, { email: input.email ?? "" })
     },
 
-    async createSubscription(input): Promise<ProviderSubscription> {
-      const body: Record<string, unknown> = {
-        customer: input.customerId,
-        items: [{ price: input.priceId }],
-        metadata: input.metadata,
-      }
-      if (input.trialDays && input.trialDays > 0) {
-        body.trial_period_days = input.trialDays
-      }
-      const raw = await stripeRequest(secret, "POST", "/v1/subscriptions", body, input.idempotencyKey)
-      return mapStripeSubscription(raw)
-    },
-
-    async updateSubscription(providerSubscriptionId, input): Promise<ProviderSubscription> {
-      const body: Record<string, unknown> = {
+    async setItemQuantity(providerSubscriptionId, input): Promise<ProviderSubscription> {
+      const line = input.itemId ? { id: input.itemId } : { price: input.priceId }
+      const raw = await stripeRequest(secret, "POST", `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`, {
+        items: [{ ...line, quantity: input.quantity }],
         proration_behavior: input.prorationBehavior,
-      }
-      // Changing the price requires the existing subscription item id, so
-      // read the subscription first and swap that item to the new price.
-      if (input.priceId) {
-        const current = await stripeRequest(secret, "GET", `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`)
-        const items = (current.items ?? {}) as {
-          data?: Array<{ id?: string }>
-        }
-        const itemId = items.data?.[0]?.id
-        body.items = [{ id: itemId, price: input.priceId }]
-      }
-      const raw = await stripeRequest(secret, "POST", `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`, body)
+        // A declined charge then fails this request instead of putting the subscription into arrears.
+        payment_behavior: "error_if_incomplete",
+      })
       return mapStripeSubscription(raw)
     },
 
@@ -293,7 +276,7 @@ export function createStripeProvider(env: Env): BillingProvider {
 
     async createCheckoutSession(input): Promise<ProviderCheckoutSession> {
       // Mirror the metadata onto `subscription_data` so the subscription
-      // object created by checkout carries org_uuid/app_uuid/tier — the
+      // object created by checkout carries org_uuid/app_uuid — the
       // webhook reads it from the subscription, not the checkout session.
       const subscriptionData: Record<string, unknown> = {
         metadata: input.metadata,
@@ -304,7 +287,7 @@ export function createStripeProvider(env: Env): BillingProvider {
       const body: Record<string, unknown> = {
         mode: "subscription",
         customer: input.customerId,
-        line_items: [{ price: input.priceId, quantity: 1 }],
+        line_items: input.lines.map((line) => ({ price: line.priceId, quantity: line.quantity })),
         success_url: input.successUrl,
         cancel_url: input.cancelUrl,
         metadata: input.metadata,

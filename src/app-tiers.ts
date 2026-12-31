@@ -43,16 +43,22 @@ export async function listTiers(dbClient: DbClient, app_uuid: string): Promise<E
   }
 }
 
-/** Why a tier cannot be removed or change kind, or null when nothing uses it. Throws on a DB error. */
-export async function tierUse(dbClient: DbClient, app_uuid: string, tier: string): Promise<string | null> {
-  const assigned = await dbClient.query("SELECT 1 FROM app_assignments WHERE app_uuid = $1 AND tier = $2 LIMIT 1", [app_uuid, tier])
-  if (assigned.rows.length > 0) return "An organisation has given people access on this tier, so it cannot be changed or removed."
-  const subscribed = await dbClient.query(
+/** Whether a current subscription pays for the tier. Throws on a DB error. */
+export async function isTierSubscribed(dbClient: DbClient, app_uuid: string, tier: string): Promise<boolean> {
+  const { rows } = await dbClient.query(
     `SELECT 1 FROM subscription_items i JOIN subscriptions s ON s.subscription_uuid = i.subscription_uuid
       WHERE s.app_uuid = $1 AND i.tier = $2 AND s.status NOT IN ('canceled', 'incomplete') LIMIT 1`,
     [app_uuid, tier]
   )
-  return subscribed.rows.length > 0 ? "A current subscription uses this tier, so it cannot be changed or removed." : null
+  return rows.length > 0
+}
+
+/** Why a tier or its price cannot be removed, or null when nothing uses it. Throws on a DB error. */
+export async function tierUse(dbClient: DbClient, app_uuid: string, tier: string): Promise<string | null> {
+  const assigned = await dbClient.query("SELECT 1 FROM app_assignments WHERE app_uuid = $1 AND tier = $2 LIMIT 1", [app_uuid, tier])
+  if (assigned.rows.length > 0) return "An organisation has given people access on this tier, so it cannot be changed or removed."
+  const subscribed = await isTierSubscribed(dbClient, app_uuid, tier)
+  return subscribed ? "A current subscription uses this tier, so it cannot be changed or removed." : null
 }
 
 function tierProblem(input: TierInput): string | null {

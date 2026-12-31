@@ -75,6 +75,19 @@ describe("mapStripeSubscription", () => {
     expect(sub.trial_end).toEqual(new Date(1_700_100_000 * 1000))
   })
 
+  it("maps lines, the creation time and missing quantities", () => {
+    const data = [
+      { id: "si_1", price: { id: "price_1" }, quantity: 3 },
+      { id: "si_2", price: { id: "price_2" } },
+    ]
+    const sub = mapStripeSubscription({ id: "s", status: "active", created: 1_700_000_000, items: { data } })
+    expect(sub.created_at).toEqual(new Date(1_700_000_000 * 1000))
+    expect(sub.items).toEqual([
+      { id: "si_1", price_id: "price_1", quantity: 3 },
+      { id: "si_2", price_id: "price_2", quantity: 1 },
+    ])
+  })
+
   it("passes through the recognised statuses", () => {
     for (const status of ["trialing", "active", "past_due", "canceled", "paused", "incomplete"]) {
       expect(mapStripeSubscription({ id: "s", status }).status).toBe(status)
@@ -186,48 +199,26 @@ describe("provider REST methods (fetch)", () => {
     expect(new URLSearchParams(calls[0].init.body as string).get("email")).toBe("new@b.com")
   })
 
-  it("creates a subscription with a trial period", async () => {
-    const calls = stubStripe([{ json: { id: "sub_1", status: "trialing" } }])
-    const provider = createStripeProvider(STRIPE_ENV)
-    const sub = await provider.createSubscription({
-      customerId: "cus_1",
-      priceId: "price_1",
-      trialDays: 14,
-      metadata: { org_uuid: "org-1", app_uuid: "app-1" },
+  it("changes the quantity of an existing line, failing rather than leaving a payment owed", async () => {
+    const calls = stubStripe([{ json: { id: "sub_1", status: "active" } }])
+    const line = { itemId: "si_1", priceId: "price_1", quantity: 13, prorationBehavior: "always_invoice" as const }
+    expect((await createStripeProvider(STRIPE_ENV).setItemQuantity("sub_1", line)).status).toBe("active")
+    expect(calls[0].url).toBe("https://api.stripe.com/v1/subscriptions/sub_1")
+    expect(Object.fromEntries(new URLSearchParams(calls[0].init.body as string))).toEqual({
+      "items[0][id]": "si_1",
+      "items[0][quantity]": "13",
+      "payment_behavior": "error_if_incomplete",
+      "proration_behavior": "always_invoice",
     })
-    expect(sub.status).toBe("trialing")
+  })
+
+  it("adds a line by price when the tier has none", async () => {
+    const calls = stubStripe([{ json: { id: "sub_1", status: "active" } }])
+    const line = { itemId: null, priceId: "price_1", quantity: 2, prorationBehavior: "create_prorations" as const }
+    await createStripeProvider(STRIPE_ENV).setItemQuantity("sub_1", line)
     const body = new URLSearchParams(calls[0].init.body as string)
-    expect(body.get("customer")).toBe("cus_1")
     expect(body.get("items[0][price]")).toBe("price_1")
-    expect(body.get("trial_period_days")).toBe("14")
-  })
-
-  it("creates a subscription without a trial period when none is requested", async () => {
-    const calls = stubStripe([{ json: { id: "sub_1", status: "active" } }])
-    const provider = createStripeProvider(STRIPE_ENV)
-    await provider.createSubscription({ customerId: "cus_1", priceId: "price_1", metadata: { org_uuid: "org-1" } })
-    const body = new URLSearchParams(calls[0].init.body as string)
-    expect(body.has("trial_period_days")).toBe(false)
-  })
-
-  it("reads the current item before swapping price on an update", async () => {
-    const calls = stubStripe([{ json: { items: { data: [{ id: "si_1" }] } } }, { json: { id: "sub_1", status: "active" } }])
-    const provider = createStripeProvider(STRIPE_ENV)
-    const sub = await provider.updateSubscription("sub_1", { priceId: "price_2", prorationBehavior: "create_prorations" })
-    expect(sub.status).toBe("active")
-    expect(calls[0].init.method).toBe("GET") // read existing item id
-    expect(calls[1].init.method).toBe("POST")
-    const body = new URLSearchParams(calls[1].init.body as string)
-    expect(body.get("items[0][id]")).toBe("si_1")
-    expect(body.get("items[0][price]")).toBe("price_2")
-  })
-
-  it("updates a subscription without a price change in a single request", async () => {
-    const calls = stubStripe([{ json: { id: "sub_1", status: "active" } }])
-    const provider = createStripeProvider(STRIPE_ENV)
-    await provider.updateSubscription("sub_1", { prorationBehavior: "none" })
-    expect(calls).toHaveLength(1)
-    expect(calls[0].init.method).toBe("POST")
+    expect(body.has("items[0][id]")).toBe(false)
   })
 
   it("cancels immediately via DELETE", async () => {
@@ -252,7 +243,10 @@ describe("provider REST methods (fetch)", () => {
     const provider = createStripeProvider(STRIPE_ENV)
     const session = await provider.createCheckoutSession({
       customerId: "cus_1",
-      priceId: "price_1",
+      lines: [
+        { priceId: "price_1", quantity: 40 },
+        { priceId: "price_2", quantity: 10 },
+      ],
       trialDays: 7,
       successUrl: "https://ok",
       cancelUrl: "https://no",
@@ -261,6 +255,8 @@ describe("provider REST methods (fetch)", () => {
     expect(session).toEqual({ id: "cs_1", url: "https://checkout/1" })
     const body = new URLSearchParams(calls[0].init.body as string)
     expect(body.get("mode")).toBe("subscription")
+    expect(body.get("line_items[0][quantity]")).toBe("40")
+    expect(body.get("line_items[1][price]")).toBe("price_2")
     expect(body.get("subscription_data[trial_period_days]")).toBe("7")
   })
 
@@ -269,7 +265,7 @@ describe("provider REST methods (fetch)", () => {
     const provider = createStripeProvider(STRIPE_ENV)
     await provider.createCheckoutSession({
       customerId: "cus_1",
-      priceId: "price_1",
+      lines: [{ priceId: "price_1", quantity: 1 }],
       successUrl: "https://ok",
       cancelUrl: "https://no",
       metadata: { org_uuid: "org-1" },

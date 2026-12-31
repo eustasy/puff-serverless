@@ -7,8 +7,6 @@ function fakeProvider(over: Partial<BillingProvider> = {}): BillingProvider {
   return {
     name: "stripe",
     createCustomer: vi.fn(),
-    createSubscription: vi.fn(),
-    updateSubscription: vi.fn(),
     cancelSubscription: vi.fn(),
     createCheckoutSession: vi.fn(),
     createBillingPortalSession: vi.fn(),
