@@ -5,7 +5,6 @@ CREATE TABLE public.subscriptions (
     provider STRING NOT NULL,
     provider_subscription_id STRING NOT NULL,
     status STRING NOT NULL,
-    tier STRING NOT NULL,
     current_period_start TIMESTAMP NOT NULL,
     current_period_end TIMESTAMP NOT NULL,
     cancel_at TIMESTAMP NULL,
@@ -20,4 +19,4 @@ CREATE TABLE public.subscriptions (
     INDEX idx_subscriptions_org_uuid (org_uuid ASC),
     INDEX idx_subscriptions_app_uuid (app_uuid ASC),
     INDEX idx_subscriptions_provider_subscription_id (provider_subscription_id ASC)
-) LOCALITY REGIONAL BY TABLE IN PRIMARY REGION
+) LOCALITY REGIONAL BY TABLE IN PRIMARY REGION;

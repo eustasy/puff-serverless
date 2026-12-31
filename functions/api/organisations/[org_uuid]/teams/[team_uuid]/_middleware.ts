@@ -1,5 +1,6 @@
 import { readTeam } from "../../../../../../src/teams.js"
 import { getTeamRoles } from "../../../../../../src/memberships.js"
+import { isSiblingRoute } from "../../../../../../src/utilities/sibling-route.js"
 import { resultNegative } from "../../../../../../src/utilities/responses.js"
 
 /**
@@ -12,6 +13,7 @@ import { resultNegative } from "../../../../../../src/utilities/responses.js"
  */
 const resolveTeam: Handler<"org_uuid" | "team_uuid"> = async (context) => {
   const { data, params, next } = context
+  if (isSiblingRoute(context.request, "teams")) return next()
   const org_uuid = String(params.org_uuid)
   const team_uuid = String(params.team_uuid)
 

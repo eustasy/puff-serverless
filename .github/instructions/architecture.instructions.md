@@ -37,7 +37,8 @@ Terse reference for AI tooling. Long-form prose lives in `docs/Architecture.md`,
   - **OAuth / OIDC provider**: `apps.ts`, `oauth.ts`, `oauth-grants.ts`, `oauth-consents.ts`, `oauth-claims.ts`, `oauth-jwt.ts`, `oauth-keys.ts`.
   - **Multi-tenancy**: `organisations.ts`, `teams.ts`, `memberships.ts`, `invitations.ts`, `permissions.ts` (code-defined roles + `can()` capability matrix).
   - **Key-value store** (six subject tables): `user-keyvalues.ts`, `team-keyvalues.ts`, `organisation-keyvalues.ts`, `org-role-keyvalues.ts`, `team-role-keyvalues.ts`, `app-keyvalues.ts`; the inheritance resolver in `keyvalues-resolver.ts`.
-  - **App licensing & entitlements**: `entitlements.ts`, `app-floating-sessions.ts`.
+  - **App licensing & entitlements**: `app-tiers.ts`, `app-access.ts` (access lists and the sign-in check), `groups.ts`, `seats.ts`, `app-floating-sessions.ts`, `entitlements.ts`.
+  - **Billing**: `billing.ts`, `billing-stripe.ts`, `billing-webhook.ts`, `app-subscriptions.ts` (checkout and accepted quantities), `pricing.ts`, `shortfalls.ts`, `usage.ts`, `metering.ts`, `budgets.ts`.
   - **Outbound email**: `mailer.ts`, `email-templates.ts`.
   - **Scheduled work**: `cron.ts` runs Worker-side periodic tasks only (currently OAuth signing-key rotation via `oauth-keys-rotation.ts`, on a daily cron that rotates weekly). Pure-SQL row reaping (sessions, tokens, TOTP, floating-sessions, audit) lives in CockroachDB itself via `sql/schedules.sql`. `runScheduledCleanup` in `cron.ts` is retained as a manually-callable fallback.
   - **Hooks / audit**: `src/hooks/` — `dispatch.ts`, `events.ts`, `registry.ts`, `types.ts`, `listeners/audit.ts`. Account/org actions emit through `emitFromContext`; the default listener writes to `audit_events`.
@@ -51,7 +52,8 @@ Terse reference for AI tooling. Long-form prose lives in `docs/Architecture.md`,
   - `oauth-state-cookie.ts` (federated-login state + PKCE cookie).
   - `next.ts` (`login_next` cookie helpers for post-login redirect).
   - `entitlements-endpoint.ts`, `keyvalues-endpoint.ts`, `keyvalues-shared.ts` (KV / entitlement endpoint plumbing).
-- `sql/` — CockroachDB schema, one file per table. Import order: see `docs/Deployment.md` (`users.sql` first; then organisations/teams/members/invitations; then `apps.sql` and `app_secrets.sql`; then the six `*_key_values.sql`; then `oauth_grants.sql` / `oauth_consents.sql`; then `app_floating_sessions.sql`; then `external_identities.sql` / `federated_signup_tokens.sql`; then per-user tables; `audit_events.sql` has no FK dependencies and can land any time).
+  - `admin-apps.ts`, `org-apps.ts`, `signed-in-page.ts` (the operator and organisation app pages).
+- `sql/` — CockroachDB schema, one file per table. Import order: see `docs/Deployment.md` (`users.sql` first; then organisations/teams/members/invitations; then `apps.sql`, `app_secrets.sql`, `app_tiers.sql` and `app_meters.sql`; then the six `*_key_values.sql`; then `oauth_grants.sql` / `oauth_consents.sql`; then `app_assignments.sql`, `app_pools.sql`, `app_floating_sessions.sql` and `app_seat_usage.sql`; then `external_identities.sql` / `federated_signup_tokens.sql`; then per-user tables; `audit_events.sql` has no FK dependencies and can land any time).
 
 ## API Design
 
@@ -60,7 +62,7 @@ Terse reference for AI tooling. Long-form prose lives in `docs/Architecture.md`,
 - Avoid returning JSON unless explicitly requested or for OAuth endpoints (`/oauth/token`, `/oauth/userinfo`, `/.well-known/*`) which follow the OAuth 2.1 / OIDC specs.
 - Utilise HTMX response headers:
   - `HX-Redirect` for HTMX-driven client-side navigation: `return new Response(null, { status: 303, headers: { "HX-Redirect": "/login?message=Success." } })`. Endpoints reached via direct browser navigation (e.g., a link clicked from an email) need a standard `Location` header instead — `HX-Redirect` is ignored outside HTMX. Branch on `context.request.headers.get("HX-Request") === "true"` to pick the right one; see `functions/api/email/verify.ts`.
-  - `HX-Trigger` to fire client-side events that refresh other page sections (e.g., `"emailListChanged"`, `"sessionListChanged"`, `"tfaStatusChanged"`, `"passkeysChanged"`, `"organisationsChanged"`, `"organisationMembersChanged"`, `"teamsChanged"`, `"teamMembersChanged"`, `"organisationInvitationsChanged"`, `"externalIdentitiesChanged"`, `"appEntitlementsChanged"`).
+  - `HX-Trigger` to fire client-side events that refresh other page sections (e.g., `"emailListChanged"`, `"sessionListChanged"`, `"tfaStatusChanged"`, `"passkeysChanged"`, `"organisationsChanged"`, `"organisationMembersChanged"`, `"teamsChanged"`, `"teamMembersChanged"`, `"organisationInvitationsChanged"`, `"externalIdentitiesChanged"`, `"appEntitlementsChanged"`, `"appAccessChanged"`, `"appQuantitiesChanged"`, `"billingChanged"`).
   - `HX-Retarget` to redirect an error response to a different DOM target than the form's default.
 - Stateless: each request must contain all necessary information (cookies, form fields, query params).
 - Use appropriate HTTP status codes (200, 201, 202, 303, 400, 401, 403, 404, 405, 409, 500, 502).

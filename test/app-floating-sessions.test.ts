@@ -1,140 +1,46 @@
 import { describe, it, expect } from "vitest"
 import {
   checkoutFloatingSeat,
-  countActiveFloatingSeats,
-  getFloatingPoolMax,
   heartbeatFloatingSeat,
   reapStaleFloatingSessions,
   releaseFloatingSeat,
 } from "../src/app-floating-sessions.js"
 import { FakeDb, pgError } from "./helpers/fake-db.js"
 
-describe("getFloatingPoolMax", () => {
-  it("returns the per-org override when set", async () => {
-    const db = new FakeDb()
-    db.on(/FROM organisation_key_values/, {
-      rows: [{ kv_value: "50" }],
-    })
-    const result = await getFloatingPoolMax(db.client, "a-1", "o-1")
-    expect(result).toEqual({ success: true, max: 50, status: 200 })
-  })
-
-  it("falls back to the app-level default when no org override exists", async () => {
-    const db = new FakeDb()
-    db.on(/FROM organisation_key_values/, { rows: [] })
-    db.on(/FROM app_key_values/, { rows: [{ kv_value: "10" }] })
-    const result = await getFloatingPoolMax(db.client, "a-1", "o-1")
-    expect(result).toEqual({ success: true, max: 10, status: 200 })
-  })
-
-  it("returns null when no pool is configured anywhere", async () => {
-    const db = new FakeDb()
-    db.on(/FROM organisation_key_values/, { rows: [] })
-    db.on(/FROM app_key_values/, { rows: [] })
-    const result = await getFloatingPoolMax(db.client, "a-1", "o-1")
-    expect(result).toEqual({ success: true, max: null, status: 200 })
-  })
-
-  it("treats a non-integer pool value as missing", async () => {
-    const db = new FakeDb()
-    db.on(/FROM organisation_key_values/, {
-      rows: [{ kv_value: "not-a-number" }],
-    })
-    db.on(/FROM app_key_values/, { rows: [] })
-    const result = await getFloatingPoolMax(db.client, "a-1", "o-1")
-    expect(result).toEqual({ success: true, max: null, status: 200 })
-  })
-
-  it("returns a 500 envelope when the query throws", async () => {
-    const db = new FakeDb()
-    db.on(/FROM organisation_key_values/, pgError("08006"))
-    const result = await getFloatingPoolMax(db.client, "a-1", "o-1")
-    expect(result).toMatchObject({ error: true, status: 500 })
-  })
-})
-
 describe("checkoutFloatingSeat", () => {
-  it("bumps the heartbeat on an existing seat without a pool check", async () => {
-    const db = new FakeDb()
-    db.on(/SELECT 1 FROM app_floating_sessions/, {
-      rows: [{ ok: 1 }],
-      rowCount: 1,
-    })
-    db.on(/INSERT INTO app_floating_sessions/, {
-      rows: [{ expires_at: new Date("2030-01-01") }],
-    })
-    const result = await checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result.success).toBe(true)
-    if (result.success) expect(result.allocated).toBe("existing")
-    // Pool size should NOT have been queried — existing seats bypass the gate.
-    expect(db.calls.some((c) => /FROM organisation_key_values/.test(c.text))).toBe(false)
+  const dbWith = (opts: { held?: string; pool?: number | null; others?: number } = {}) =>
+    new FakeDb()
+      .on(/SELECT tier FROM app_floating_sessions/, { rows: opts.held ? [{ tier: opts.held }] : [] })
+      .on(/FROM app_tiers/, { rows: opts.pool === null ? [] : [{ pool_size: String(opts.pool ?? 2) }] })
+      .on(/count\(\*\)/, { rows: [{ count: String(opts.others ?? 0) }] })
+      .on(/INSERT INTO app_floating_sessions/, { rows: [{ expires_at: new Date("2030-01-01") }] })
+  const checkout = (db: FakeDb, tier = "pro") => checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1", tier)
+  const issued = (db: FakeDb, sql: RegExp) => db.calls.filter((call) => sql.test(call.text))
+
+  it("extends a place the person already holds, even when the pool is full", async () => {
+    const db = dbWith({ held: "pro", others: 5 })
+    expect(await checkout(db)).toMatchObject({ success: true, allocated: "existing" })
+    expect(issued(db, /count/)).toEqual([])
+    expect(issued(db, /SELECT tier/)[0]!.text).toMatch(/expires_at > NOW\(\)/)
   })
 
-  it("checks pool size and inserts a new row when free slots remain", async () => {
-    const db = new FakeDb()
-    db.on(/SELECT 1 FROM app_floating_sessions/, { rows: [], rowCount: 0 })
-    db.on(/FROM organisation_key_values/, { rows: [{ kv_value: "3" }] })
-    db.on(/count\(\*\)::INT AS count[\s\S]*FROM app_floating_sessions/, {
-      rows: [{ count: 1 }],
-    })
-    db.on(/INSERT INTO app_floating_sessions/, {
-      rows: [{ expires_at: new Date("2030-01-01") }],
-    })
-    const result = await checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result.success).toBe(true)
-    if (result.success) expect(result.allocated).toBe("new")
+  it("takes a free place in the tier's pool, not counting the person's own", async () => {
+    const db = dbWith({ others: 1 })
+    expect(await checkout(db)).toMatchObject({ success: true, allocated: "new" })
+    expect(issued(db, /count/)[0]!.text).toMatch(/tier = \$3 AND user_uuid <> \$4 AND expires_at > NOW\(\)/)
+    expect(issued(db, /count/)[0]!.values).toEqual(["a-1", "o-1", "pro", "u-1"])
+    expect(issued(db, /INSERT/)[0]!.values.slice(0, 4)).toEqual(["a-1", "o-1", "u-1", "pro"])
   })
 
-  it("refuses a new allocation when no pool is configured", async () => {
-    const db = new FakeDb()
-    db.on(/SELECT 1 FROM app_floating_sessions/, { rows: [], rowCount: 0 })
-    db.on(/FROM organisation_key_values/, { rows: [] })
-    db.on(/FROM app_key_values/, { rows: [] })
-    const result = await checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result.success).toBe(false)
-    if (!result.success && !result.error) expect(result.status).toBe(409)
+  it.each([{ others: 2 }, { held: "basic", others: 2 }])("refuses when the tier's pool is full: %j", async (state) => {
+    const db = dbWith(state)
+    expect(await checkout(db)).toMatchObject({ success: false, status: 409 })
+    expect(issued(db, /INSERT/)).toEqual([])
   })
 
-  it("refuses when the pool is fully allocated", async () => {
-    const db = new FakeDb()
-    db.on(/SELECT 1 FROM app_floating_sessions/, { rows: [], rowCount: 0 })
-    db.on(/FROM organisation_key_values/, { rows: [{ kv_value: "2" }] })
-    db.on(/count\(\*\)::INT AS count[\s\S]*FROM app_floating_sessions/, {
-      rows: [{ count: 2 }],
-    })
-    const result = await checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result.success).toBe(false)
-    if (!result.success && !result.error) expect(result.status).toBe(409)
-  })
-
-  it("allocates when the usage query returns no count row (treated as zero)", async () => {
-    const db = new FakeDb()
-    db.on(/SELECT 1 FROM app_floating_sessions/, { rows: [], rowCount: 0 })
-    db.on(/FROM organisation_key_values/, { rows: [{ kv_value: "3" }] })
-    db.on(/count\(\*\)::INT AS count[\s\S]*FROM app_floating_sessions/, { rows: [] })
-    db.on(/INSERT INTO app_floating_sessions/, {
-      rows: [{ expires_at: new Date("2030-01-01") }],
-    })
-    const result = await checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result.success).toBe(true)
-    if (result.success) expect(result.allocated).toBe("new")
-  })
-
-  it("propagates a pool-size lookup failure as a 500 envelope", async () => {
-    const db = new FakeDb()
-    db.on(/SELECT 1 FROM app_floating_sessions/, { rows: [], rowCount: 0 })
-    // getFloatingPoolMax catches its own error and returns !success; checkout
-    // then rolls back with that error envelope.
-    db.on(/FROM organisation_key_values/, pgError("08006"))
-    const result = await checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result).toMatchObject({ error: true, status: 500 })
-  })
-
-  it("returns a 500 envelope when the transaction throws unexpectedly", async () => {
-    const db = new FakeDb()
-    db.on(/SELECT 1 FROM app_floating_sessions/, pgError("08006"))
-    const result = await checkoutFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result).toMatchObject({ error: true, status: 500 })
+  it("refuses a tier with no pool, and maps a DB error to 500", async () => {
+    expect((await checkout(dbWith({ pool: null }))).success).toBeFalsy()
+    expect((await checkout(new FakeDb().on(/./, pgError("08006")))).status).toBe(500)
   })
 })
 
@@ -180,29 +86,6 @@ describe("releaseFloatingSeat", () => {
     const db = new FakeDb()
     db.on(/DELETE FROM app_floating_sessions/, pgError("08006"))
     const result = await releaseFloatingSeat(db.client, "a-1", "o-1", "u-1")
-    expect(result).toMatchObject({ error: true, status: 500 })
-  })
-})
-
-describe("countActiveFloatingSeats", () => {
-  it("returns the count from the DB", async () => {
-    const db = new FakeDb()
-    db.on(/count\(\*\)::INT AS count/, { rows: [{ count: 7 }] })
-    const result = await countActiveFloatingSeats(db.client, "a-1", "o-1")
-    expect(result).toEqual({ success: true, count: 7, status: 200 })
-  })
-
-  it("defaults to zero when the query returns no count row", async () => {
-    const db = new FakeDb()
-    db.on(/count\(\*\)::INT AS count/, { rows: [] })
-    const result = await countActiveFloatingSeats(db.client, "a-1", "o-1")
-    expect(result).toEqual({ success: true, count: 0, status: 200 })
-  })
-
-  it("returns a 500 envelope when the query throws", async () => {
-    const db = new FakeDb()
-    db.on(/count\(\*\)::INT AS count/, pgError("08006"))
-    const result = await countActiveFloatingSeats(db.client, "a-1", "o-1")
     expect(result).toMatchObject({ error: true, status: 500 })
   })
 })

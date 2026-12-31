@@ -47,7 +47,9 @@ $PSQL < sql/organisation_invitations.sql
 
 # 3. apps (no FK deps; can land any time after users)
 $PSQL < sql/apps.sql
-$PSQL < sql/app_secrets.sql   # depends on apps
+$PSQL < sql/app_secrets.sql   # this and the next two depend on apps
+$PSQL < sql/app_tiers.sql
+$PSQL < sql/app_meters.sql
 
 # 4. The six KV tables (depend on users, organisations, and apps)
 $PSQL < sql/user_key_values.sql
@@ -61,8 +63,11 @@ $PSQL < sql/app_key_values.sql
 $PSQL < sql/oauth_grants.sql
 $PSQL < sql/oauth_consents.sql
 
-# 6. App floating sessions (depends on apps + organisations + users)
+# 6. Who uses which app (depend on apps + organisations + users; app_assignments also on teams)
+$PSQL < sql/app_assignments.sql
+$PSQL < sql/app_pools.sql
 $PSQL < sql/app_floating_sessions.sql
+$PSQL < sql/app_seat_usage.sql
 
 # 7. Federated login (external_identities depends on users; federated_signup_tokens has none)
 $PSQL < sql/external_identities.sql
@@ -82,12 +87,18 @@ $PSQL < sql/audit_events.sql
 # 10. Billing tables (organisations → billing_customers; apps + organisations
 #     → subscriptions; subscriptions + organisations → invoices; apps +
 #     organisations + users → usage_events + usage_rollups; apps → billing_pricing;
+#     subscriptions → subscription_items + seat_shortfalls; apps +
+#     organisations → app_budgets + usage_charges;
 #     billing_webhook_events has no FK dependencies)
 $PSQL < sql/billing_customers.sql
 $PSQL < sql/subscriptions.sql
+$PSQL < sql/subscription_items.sql
+$PSQL < sql/seat_shortfalls.sql
 $PSQL < sql/invoices.sql
 $PSQL < sql/usage_events.sql
 $PSQL < sql/usage_rollups.sql
+$PSQL < sql/usage_charges.sql
+$PSQL < sql/app_budgets.sql
 $PSQL < sql/billing_pricing.sql
 $PSQL < sql/billing_webhook_events.sql
 
@@ -208,7 +219,7 @@ npx wrangler secret put STRIPE_SECRET_KEY
 npx wrangler secret put STRIPE_WEBHOOK_SIGNING_SECRET
 ```
 
-`STRIPE_SECRET_KEY` is the Stripe secret API key (`sk_live_…` or `sk_test_…`). `STRIPE_WEBHOOK_SIGNING_SECRET` is the signing secret for the webhook endpoint (starts with `whsec_`). Both are found in the Stripe Dashboard — the signing secret appears after you create the webhook endpoint in the next step. When `STRIPE_SECRET_KEY` is absent the billing domain functions return provider errors; when `STRIPE_WEBHOOK_SIGNING_SECRET` is absent `POST /api/billing/webhook` returns 503.
+`STRIPE_SECRET_KEY` is the Stripe secret API key (`sk_live_…` or `sk_test_…`). `STRIPE_WEBHOOK_SIGNING_SECRET` is the signing secret for the webhook endpoint (starts with `whsec_`). Both are found in the Stripe Dashboard — the signing secret appears after you create the webhook endpoint in the next step. When `STRIPE_SECRET_KEY` is absent the billing domain functions return provider errors; when either is absent `POST /api/billing/webhook` returns 503.
 
 ### Register the webhook endpoint
 
@@ -231,13 +242,19 @@ After saving, copy the **Signing secret** (`whsec_…`) shown on the endpoint de
 
 ### Configure products and prices
 
-For each app registered in Puff, create a Stripe Product (one per app) and one or more Prices (one per tier). Then open the app on `/admin/apps`, add its tiers under **Licensing**, and add each tier's price under **Pricing** with its Stripe Price ID (`price_…`). Enter the price in cents. Prices are billed by `month` or `year`; no other interval is accepted.
+For each paid app, create one Stripe Product with one recurring Price per tier. Then open the app on `/admin/apps`:
 
-For `usage`-mode apps, create a **Billing Meter** in the Stripe Dashboard (Billing → Meters → Create meter) and note the `event_name` — it must match the `metric` string your apps send to `POST /api/billing/usage/[app_uuid]`. No `billing_pricing` row is required for pure usage-metered apps if there is no fixed per-seat price component.
+1. Under **Licensing**, choose **Licensed** and add the tiers.
+2. Under **Pricing**, paste each tier's Stripe Price ID (`price_…`). Puff reads the amount, currency, interval and quantity bands from Stripe.
+3. Under **Metered charges**, add anything billed by use, such as storage. Puff works these charges out itself, so Stripe needs no meter or price for them.
+
+A price must be active, billed every month or year, and charged per unit or with **graduated** tiers. Volume, metered and packaged prices are refused. All of an app's tiers must share a currency and interval. To change a price, create a new one in Stripe and paste its ID.
+
+An app with a free trial cannot be bought until every metered charge has a trial allowance.
 
 ### Billing-contact email and the hourly cron
 
-You do not configure the Stripe customer's email per subscription — Puff resolves it (operator override on `billing_customers.billing_email`, else the org's highest-ranked verified billing-role member; see [Operations.md → Billing-contact email](Operations.md#billing-contact-email)). Enabling billing also activates a **second Cron Trigger** already declared in `wrangler.jsonc` (`triggers.crons`): `0 * * * *` (hourly) runs `reconcileBillingEmails`, which keeps each Stripe customer's email in sync as membership or the override changes. It is a no-op when `STRIPE_SECRET_KEY` is unset, so it costs nothing on non-billing deploys. (The daily `0 0 * * *` trigger continues to handle key rotation + the usage rollup.)
+You do not configure the Stripe customer's email per subscription — Puff resolves it (operator override on `billing_customers.billing_email`, else the org's highest-ranked verified billing-role member; see [Operations.md → Billing-contact email](Operations.md#billing-contact-email)). Enabling billing also activates a **second Cron Trigger** already declared in `wrangler.jsonc` (`triggers.crons`): `0 * * * *` (hourly) runs `reconcileBillingEmails`, which keeps each Stripe customer's email in sync as membership or the override changes. It is a no-op when `STRIPE_SECRET_KEY` is unset, so it costs nothing on non-billing deploys. The same hourly trigger warns organisations that are under-licensed or have reached a budget, and charges for metered use. (The daily `0 0 * * *` trigger handles key rotation and the usage rollup.)
 
 ### Stripe Tax
 

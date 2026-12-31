@@ -26,7 +26,7 @@ const { parseBasicAuth, tokenResponse, buildAccessToken, buildIdToken, ACCESS_TO
   "../../src/utilities/oauth-token.js"
 )
 
-const app = { app_uuid: "a1", app_licensing_mode: "seat" as const }
+const app = { app_uuid: "a1", app_free: false }
 const signedPayload = () => mocks.signJwt.mock.calls[0]![1] as Record<string, unknown>
 
 beforeEach(() => {

@@ -10,7 +10,15 @@
 // keeps the provider interface returning plain DTOs and makes a fake provider
 // trivial to write in tests.
 
-import type { BillingProvider, ProviderCheckoutSession, ProviderCustomer, ProviderSubscription, SubscriptionStatus } from "./billing.js"
+import type {
+  BillingProvider,
+  ProviderCharge,
+  ProviderCheckoutSession,
+  ProviderCustomer,
+  ProviderPrice,
+  ProviderSubscription,
+  SubscriptionStatus,
+} from "./billing.js"
 
 const STRIPE_API_BASE = "https://api.stripe.com"
 // Pin the API version so response shapes are stable across Stripe upgrades.
@@ -52,7 +60,7 @@ export function encodeForm(data: Record<string, unknown>): string {
 
 async function stripeRequest(
   secret: string,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST",
   path: string,
   body?: Record<string, unknown>,
   idempotencyKey?: string
@@ -115,6 +123,7 @@ function unixToDate(value: unknown): Date | null {
 // Maps a raw Stripe Subscription object to our normalised shape. Exported so
 // the webhook handler can reuse the same field mapping.
 export function mapStripeSubscription(raw: Record<string, unknown>): ProviderSubscription {
+  const items = raw.items as { data?: { id: string; price: { id: string }; quantity?: number }[] } | undefined
   return {
     id: String(raw.id),
     status: mapStatus(raw.status),
@@ -122,7 +131,40 @@ export function mapStripeSubscription(raw: Record<string, unknown>): ProviderSub
     current_period_end: unixToDate(raw.current_period_end) ?? new Date(0),
     trial_end: unixToDate(raw.trial_end),
     cancel_at: unixToDate(raw.cancel_at),
-    canceled_at: unixToDate(raw.canceled_at),
+    // Stripe sets `canceled_at` when cancelling is requested, which may be long before the end.
+    canceled_at: unixToDate(raw.ended_at) ?? unixToDate(raw.canceled_at),
+    created_at: unixToDate(raw.created),
+    items: (items?.data ?? []).map((item) => ({ id: item.id, price_id: item.price.id, quantity: item.quantity ?? 1 })),
+  }
+}
+
+interface StripePrice {
+  active: boolean
+  currency: string
+  recurring: { interval: string; interval_count: number; usage_type: string } | null
+  tiers_mode?: "graduated" | "volume" | null
+  tiers?: { up_to: number | null; unit_amount_decimal: string | null; flat_amount_decimal: string | null }[]
+  transform_quantity?: unknown
+  unit_amount_decimal: string | null
+}
+
+function mapStripePrice(price: StripePrice): ProviderPrice {
+  const flat = price.unit_amount_decimal ? [{ up_to: null, unit_cents: price.unit_amount_decimal, flat_cents: "0" }] : []
+  return {
+    currency: price.currency,
+    interval: price.recurring?.interval ?? "",
+    interval_count: price.recurring?.interval_count ?? 0,
+    active: price.active,
+    metered: price.recurring?.usage_type === "metered",
+    tiers_mode: price.tiers_mode ?? null,
+    packaged: Boolean(price.transform_quantity),
+    bands: price.tiers_mode
+      ? (price.tiers ?? []).map((band) => ({
+          up_to: band.up_to,
+          unit_cents: band.unit_amount_decimal ?? "0",
+          flat_cents: band.flat_amount_decimal ?? "0",
+        }))
+      : flat,
   }
 }
 
@@ -195,6 +237,14 @@ export function createStripeProvider(env: Env): BillingProvider {
   }
   const signingSecret = env.STRIPE_WEBHOOK_SIGNING_SECRET ?? ""
 
+  const readSubscription = (id: string) => stripeRequest(secret, "GET", `/v1/subscriptions/${encodeURIComponent(id)}`)
+
+  const addInvoiceItem = async (target: Record<string, string>, charge: ProviderCharge): Promise<{ id: string }> => {
+    const body = { ...target, amount: charge.amountCents, currency: charge.currency, description: charge.description }
+    const raw = await stripeRequest(secret, "POST", "/v1/invoiceitems", body, charge.idempotencyKey)
+    return { id: String(raw.id) }
+  }
+
   return {
     name: "stripe",
 
@@ -213,50 +263,29 @@ export function createStripeProvider(env: Env): BillingProvider {
       await stripeRequest(secret, "POST", `/v1/customers/${encodeURIComponent(providerCustomerId)}`, { email: input.email ?? "" })
     },
 
-    async createSubscription(input): Promise<ProviderSubscription> {
-      const body: Record<string, unknown> = {
-        customer: input.customerId,
-        items: [{ price: input.priceId }],
-        metadata: input.metadata,
-      }
-      if (input.trialDays && input.trialDays > 0) {
-        body.trial_period_days = input.trialDays
-      }
-      const raw = await stripeRequest(secret, "POST", "/v1/subscriptions", body, input.idempotencyKey)
-      return mapStripeSubscription(raw)
-    },
-
-    async updateSubscription(providerSubscriptionId, input): Promise<ProviderSubscription> {
-      const body: Record<string, unknown> = {
+    async setItemQuantity(providerSubscriptionId, input): Promise<ProviderSubscription> {
+      const line = input.itemId ? { id: input.itemId } : { price: input.priceId }
+      const raw = await stripeRequest(secret, "POST", `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`, {
+        items: [{ ...line, quantity: input.quantity }],
         proration_behavior: input.prorationBehavior,
-      }
-      // Changing the price requires the existing subscription item id, so
-      // read the subscription first and swap that item to the new price.
-      if (input.priceId) {
-        const current = await stripeRequest(secret, "GET", `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`)
-        const items = (current.items ?? {}) as {
-          data?: Array<{ id?: string }>
-        }
-        const itemId = items.data?.[0]?.id
-        body.items = [{ id: itemId, price: input.priceId }]
-      }
-      const raw = await stripeRequest(secret, "POST", `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`, body)
+        // A declined charge then fails this request instead of putting the subscription into arrears.
+        payment_behavior: "error_if_incomplete",
+      })
       return mapStripeSubscription(raw)
     },
 
-    async cancelSubscription(providerSubscriptionId, input): Promise<ProviderSubscription> {
-      const encoded = encodeURIComponent(providerSubscriptionId)
-      const raw = input.immediately
-        ? await stripeRequest(secret, "DELETE", `/v1/subscriptions/${encoded}`)
-        : await stripeRequest(secret, "POST", `/v1/subscriptions/${encoded}`, {
-            cancel_at_period_end: true,
-          })
-      return mapStripeSubscription(raw)
+    async getSubscription(providerSubscriptionId): Promise<ProviderSubscription> {
+      return mapStripeSubscription(await readSubscription(providerSubscriptionId))
+    },
+
+    async cancelSubscription(providerSubscriptionId): Promise<ProviderSubscription> {
+      const path = `/v1/subscriptions/${encodeURIComponent(providerSubscriptionId)}`
+      return mapStripeSubscription(await stripeRequest(secret, "POST", path, { cancel_at_period_end: true }))
     },
 
     async createCheckoutSession(input): Promise<ProviderCheckoutSession> {
       // Mirror the metadata onto `subscription_data` so the subscription
-      // object created by checkout carries org_uuid/app_uuid/tier — the
+      // object created by checkout carries org_uuid/app_uuid — the
       // webhook reads it from the subscription, not the checkout session.
       const subscriptionData: Record<string, unknown> = {
         metadata: input.metadata,
@@ -267,7 +296,7 @@ export function createStripeProvider(env: Env): BillingProvider {
       const body: Record<string, unknown> = {
         mode: "subscription",
         customer: input.customerId,
-        line_items: [{ price: input.priceId, quantity: 1 }],
+        line_items: input.lines.map((line) => ({ price: line.priceId, quantity: line.quantity })),
         success_url: input.successUrl,
         cancel_url: input.cancelUrl,
         metadata: input.metadata,
@@ -285,18 +314,45 @@ export function createStripeProvider(env: Env): BillingProvider {
       return { url: String(raw.url) }
     },
 
-    async recordMeterEvent(input): Promise<void> {
-      const body: Record<string, unknown> = {
-        event_name: input.eventName,
-        identifier: input.identifier,
-        payload: {
-          stripe_customer_id: input.customerId,
-          value: String(input.value),
-        },
+    async getPrice(priceId): Promise<ProviderPrice | null> {
+      try {
+        const raw = await stripeRequest(secret, "GET", `/v1/prices/${encodeURIComponent(priceId)}?expand[]=tiers`)
+        return mapStripePrice(raw as unknown as StripePrice)
+      } catch (error) {
+        if (error instanceof StripeError && error.status === 404) return null
+        throw error
       }
-      if (input.timestamp) body.timestamp = input.timestamp
-      // Idempotency-Key header + meter-event `identifier` both guard retries.
-      await stripeRequest(secret, "POST", "/v1/billing/meter_events", body, input.identifier)
+    },
+
+    async createInvoiceItem(input): Promise<{ id: string }> {
+      return await addInvoiceItem({ customer: input.customerId, subscription: input.subscriptionId }, input)
+    },
+
+    async createInvoice(input): Promise<{ id: string; itemIds: string[] }> {
+      // Checkout saves the card on the subscription. An invoice of its own would only try the customer's default.
+      const { default_payment_method } = await readSubscription(input.subscriptionId)
+      // Each charge names the draft, so nothing depends on which pending items Stripe would pick up.
+      const draft = await stripeRequest(
+        secret,
+        "POST",
+        "/v1/invoices",
+        {
+          customer: input.customerId,
+          currency: input.charges[0]?.currency,
+          default_payment_method,
+          auto_advance: false,
+          pending_invoice_items_behavior: "exclude",
+        },
+        input.idempotencyKey
+      )
+      const id = String(draft.id)
+      const itemIds: string[] = []
+      for (const charge of input.charges) {
+        itemIds.push((await addInvoiceItem({ customer: input.customerId, invoice: id }, charge)).id)
+      }
+      const path = `/v1/invoices/${encodeURIComponent(id)}/finalize`
+      await stripeRequest(secret, "POST", path, { auto_advance: true }, `${input.idempotencyKey}:finalize`)
+      return { id, itemIds }
     },
 
     verifyWebhookSignature(input) {

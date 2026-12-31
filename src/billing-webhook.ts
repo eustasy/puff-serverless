@@ -17,9 +17,14 @@ import { Rollback, runInTransaction } from "./utilities/transaction.js"
 import { emit } from "./hooks/dispatch.js"
 import { EVENTS, type EventType } from "./hooks/events.js"
 import type { EmitContext } from "./hooks/types.js"
+import { syncSubscriptionItems } from "./app-subscriptions.js"
+import { type BillingProvider, isClosedSubscription, type ProviderSubscription } from "./billing.js"
 import { mapStripeSubscription } from "./billing-stripe.js"
+import { readMeteredSubscription, settleMonths } from "./metering.js"
 
 const PROVIDER = "stripe"
+
+type SubscriptionReader = Pick<BillingProvider, "getSubscription">
 
 export interface StripeEvent {
   id?: string
@@ -48,7 +53,8 @@ function str(value: unknown): string | null {
 export async function handleStripeWebhookEvent(
   dbClient: DbClient,
   ctx: EmitContext | null,
-  event: StripeEvent
+  event: StripeEvent,
+  provider: SubscriptionReader
 ): Promise<{ status: number }> {
   const eventId = str(event.id)
   const eventType = str(event.type)
@@ -70,7 +76,7 @@ export async function handleStripeWebhookEvent(
         throw new Rollback({ status: 200 })
       }
 
-      await dispatchEvent(dbClient, ctx, eventType, object)
+      await dispatchEvent(dbClient, ctx, eventType, object, provider)
       return { status: 200 }
     })
   } catch (error) {
@@ -83,14 +89,15 @@ async function dispatchEvent(
   dbClient: DbClient,
   ctx: EmitContext | null,
   eventType: string,
-  object: Record<string, unknown>
+  object: Record<string, unknown>,
+  provider: SubscriptionReader
 ): Promise<void> {
   switch (eventType) {
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.paused":
     case "customer.subscription.resumed":
-      await syncSubscription(dbClient, ctx, object, eventType)
+      await syncSubscription(dbClient, ctx, object, eventType, provider)
       break
     case "customer.subscription.deleted":
       await cancelSubscription(dbClient, ctx, object)
@@ -132,11 +139,33 @@ async function dispatchEvent(
   }
 }
 
+type StoredSubscription = Pick<SubscriptionRow, "subscription_uuid" | "provider_subscription_id" | "status" | "created_at">
+
+/**
+ * Whether an event about `sub` should change the stored row. An organisation
+ * has one row per app, so an event about another subscription replaces it only
+ * when the stored one is over and `sub` is newer and running.
+ */
+function shouldStore(stored: StoredSubscription | undefined, sub: ProviderSubscription): boolean {
+  if (!stored) return true
+  // Cancelling is final at the provider, so anything else for the same ID is an old event arriving late.
+  if (stored.provider_subscription_id === sub.id) return stored.status !== "canceled" || sub.status === "canceled"
+  if (isClosedSubscription(sub.status)) return false
+  if (!isClosedSubscription(stored.status)) {
+    console.error(
+      `syncSubscription: ignoring subscription ${sub.id} because ${stored.provider_subscription_id} is current for the same app. If both are paid, refund and cancel one.`
+    )
+    return false
+  }
+  return sub.created_at !== null && sub.created_at > stored.created_at
+}
+
 async function syncSubscription(
   dbClient: DbClient,
   ctx: EmitContext | null,
   object: Record<string, unknown>,
-  eventType: string
+  eventType: string,
+  provider: SubscriptionReader
 ): Promise<void> {
   const meta = metadataOf(object)
   const org_uuid = str(meta.org_uuid)
@@ -145,43 +174,58 @@ async function syncSubscription(
     console.error(`syncSubscription: subscription ${String(object.id)} is missing org_uuid/app_uuid metadata; skipping.`)
     return
   }
-  const tier = meta.tier ?? ""
-  const sub = mapStripeSubscription(object)
+  const { rows } = await dbClient.query(
+    `SELECT subscription_uuid, provider_subscription_id, status, created_at FROM subscriptions
+      WHERE org_uuid = $1 AND app_uuid = $2 FOR UPDATE`,
+    [org_uuid, app_uuid]
+  )
+  const stored = rows[0] as StoredSubscription | undefined
+  // Events can arrive late and out of order, so the event says only that something
+  // changed. Read after locking the row, so that the last to store has the newest.
+  const sub = await provider.getSubscription(String(object.id))
+  if (!shouldStore(stored, sub)) return
+  const subscription_uuid = stored?.subscription_uuid ?? crypto.randomUUID()
+  if (stored && stored.provider_subscription_id !== sub.id) {
+    // What the old one still owes for metered use is worked out from this row, which is about to change.
+    const ended = await readMeteredSubscription(dbClient, app_uuid, org_uuid)
+    if (ended) await settleMonths(dbClient, ended, new Date())
+    await dbClient.query("DELETE FROM subscription_items WHERE subscription_uuid = $1", [subscription_uuid])
+  }
 
   // UPSERT by the (org, app) uniqueness. A checkout-created subscription has no
-  // local row yet (insert); a later update finds it (update). An empty event
-  // tier preserves the stored tier rather than blanking it.
+  // local row yet (insert); a later update finds it (update).
   await dbClient.query(
     `INSERT INTO subscriptions
        (subscription_uuid, org_uuid, app_uuid, provider, provider_subscription_id,
-        status, tier, current_period_start, current_period_end,
-        cancel_at, canceled_at, trial_end)
+        status, current_period_start, current_period_end,
+        cancel_at, canceled_at, trial_end, created_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT (org_uuid, app_uuid) DO UPDATE SET
        provider = excluded.provider,
        provider_subscription_id = excluded.provider_subscription_id,
        status = excluded.status,
-       tier = CASE WHEN excluded.tier = '' THEN subscriptions.tier ELSE excluded.tier END,
        current_period_start = excluded.current_period_start,
        current_period_end = excluded.current_period_end,
        cancel_at = excluded.cancel_at,
        canceled_at = excluded.canceled_at,
-       trial_end = excluded.trial_end`,
+       trial_end = excluded.trial_end,
+       created_at = excluded.created_at`,
     [
-      crypto.randomUUID(),
+      subscription_uuid,
       org_uuid,
       app_uuid,
       PROVIDER,
       sub.id,
       sub.status,
-      tier,
       sub.current_period_start,
       sub.current_period_end,
       sub.cancel_at,
       sub.canceled_at,
       sub.trial_end,
+      sub.created_at ?? new Date(),
     ]
   )
+  await syncSubscriptionItems(dbClient, subscription_uuid, app_uuid, sub.items)
 
   let event: EventType = EVENTS.BILLING_SUBSCRIPTION_UPDATED
   if (eventType === "customer.subscription.created") {

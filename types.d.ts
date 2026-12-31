@@ -223,11 +223,35 @@ declare global {
     client_id: string
     redirect_uris: string[]
     app_active: boolean
-    app_licensing_mode: "none" | "seat" | "usage" | "floating"
+    /** Open to anyone, with no organisation or subscription needed. */
+    app_free: boolean
     // Default trial length (days) applied when an org first subscribes to a
     // billed app. NULL = no trial. Read by the subscribe flow.
     app_default_trial_days: number | null
     app_created_at: Date
+  }
+
+  // `default_pool` is set only for floating tiers.
+  interface AppTierRow {
+    app_uuid: string
+    tier: string
+    label: string
+    kind: "seat" | "floating" | "usage"
+    default_pool: number | null
+  }
+
+  // Exactly one of `group_name`, `team_uuid` and `user_uuid` is set.
+  interface AppAssignmentRow {
+    app_assignment_uuid: string
+    org_uuid: string
+    app_uuid: string
+    tier: string
+    group_name: "everyone" | "owner" | "admin" | "member" | "billing" | "guest" | null
+    team_uuid: string | null
+    user_uuid: string | null
+    grantee_id: string
+    added_by: string | null
+    added_at: Date
   }
 
   // `secret_value` is deliberately absent: only src/app-secrets.ts reads it.
@@ -319,13 +343,24 @@ declare global {
     provider: string
     provider_subscription_id: string
     status: "trialing" | "active" | "past_due" | "canceled" | "paused" | "incomplete"
-    tier: string
     current_period_start: Date
     current_period_end: Date
     cancel_at: Date | null
     canceled_at: Date | null
     trial_end: Date | null
     created_at: Date
+  }
+
+  // One line of a subscription. `accepted_quantity` is what the provider bills;
+  // `warned_*` record the last under-licensed email.
+  interface SubscriptionItemRow {
+    subscription_uuid: string
+    tier: string
+    /** Null until the provider has a line for the tier, with nothing accepted. */
+    provider_item_id: string | null
+    accepted_quantity: number
+    warned_at: Date | null
+    warned_over: number
   }
 
   interface InvoiceRow {
@@ -353,6 +388,31 @@ declare global {
     currency: string
     billing_interval: "month" | "year"
     provider_price_id: string
+    // Read from the provider, never typed in. See src/pricing.ts.
+    price_bands: { up_to: number | null; unit_cents: string; flat_cents: string }[]
+  }
+
+  interface AppMeterRow {
+    app_uuid: string
+    metric: string
+    label: string
+    unit: string
+    /** `total` adds up a month's reports; `level` averages each day's highest. */
+    meter_type: "total" | "level"
+    unit_cents: string
+    block_size: string | null
+    block_cents: number | null
+    /** How much a free trial may use, or null when none is set. */
+    trial_allowance: string | null
+    /** `YYYY-MM-DD`. Nothing before this day is charged for. */
+    created_day: string
+  }
+
+  interface AppBudgetRow {
+    /** The first month it applies to, as `YYYY-MM-01`. */
+    budget_month: string
+    warn_cents: number | null
+    limit_cents: number | null
   }
 
   interface UsageEventRow {
@@ -373,7 +433,8 @@ declare global {
     metric: string
     day: Date
     quantity: string
-    synced_at: Date | null
+    /** The highest single report that day. */
+    max_quantity: string
   }
 
   interface AuditEventRow {

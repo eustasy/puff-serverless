@@ -85,18 +85,31 @@ This is deliberate: organisations are not given customisable role sets. The cust
 
 ## Apps & licensing
 
-`apps` is the table of registered OAuth clients. `app_uuid` PK, `app_name`, `client_id` (UNIQUE — the public OAuth identifier), `redirect_uris STRING[]` (exact-match allowlist), `app_active` (reversible disable), `app_licensing_mode`, `app_created_at`. **No FK to organisations** — apps are global. Client secrets are hashed rows in `app_secrets`, several per app, each with an optional expiry. Operators manage apps at `/admin/apps`; see [Operations.md → Registering a new app](Operations.md#registering-a-new-app).
+`apps` is the table of registered OAuth clients. `app_uuid` PK, `app_name`, `client_id` (UNIQUE — the public OAuth identifier), `redirect_uris STRING[]` (exact-match allowlist), `app_active` (reversible disable), `app_free`, `app_default_trial_days`, `app_created_at`. **No FK to organisations** — apps are global. Client secrets are hashed rows in `app_secrets`, several per app, each with an optional expiry. Operators manage apps at `/admin/apps`; see [Operations.md → Registering a new app](Operations.md#registering-a-new-app).
 
-Every app declares a **licensing mode** at registration (`app_licensing_mode`, CHECK-constrained):
+An app is **free** (`app_free`: anyone who consents can use it) or **licensed**. A licensed app is sold in one or more **tiers** (`app_tiers`), each with a kind, so one app can offer seats and floating licences side by side:
 
-| Mode       | Meaning                                                                                                                                                                                 |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `none`     | No licensing checks. Any user with consent can use the app.                                                                                                                             |
-| `seat`     | A user is licensed iff `license:tier` resolves to a value via the KV resolver chain (so a tier set on the user, or inherited from a role / team / org). The value is the tier name.     |
-| `usage`    | Any org member is licensed; metering happens out of band (the app reports usage back to the operator for billing).                                                                      |
-| `floating` | A per-org pool of N concurrent seats. Pool size in `license:floating:max`. `app_floating_sessions` tracks current allocations; OAuth `/token` allocates on every code/refresh exchange. |
+| Kind       | What is limited         | What the organisation pays         |
+| ---------- | ----------------------- | ---------------------------------- |
+| `seat`     | Unique users in a month | A price for the accepted number    |
+| `floating` | Users at the same time  | A price for the accepted pool size |
+| `usage`    | Nothing                 | A fixed price, which can be zero   |
 
-The mode picks the gating semantics; the entitlement _values_ live in the KV store (see below). Org admins manage grants under `functions/api/organisations/[org_uuid]/apps/[app_uuid]/...`, gated by `org:entitlements:write`.
+It can also have **metered charges** (`app_meters`) for things like storage. They belong to the app, not to a tier.
+
+### Access lists
+
+An organisation gives an app to groups, teams and people at `/organisations/:org_uuid/apps/:app_uuid`, with a tier for each entry (`app_assignments`).
+
+- **Groups** come from organisation roles and are always up to date: Everyone in _Org name_, Owners, Admins, Members, Billing contacts and Guests. Everyone does not include guests.
+- A person has one tier per app. Their own entry beats a team's, and a team's beats a group's. Between two of the same kind, the dearer tier wins.
+- Owners and admins (`org:entitlements:write`) change access lists and pool sizes. Owners and billing members (`org:billing:write`) buy, accept quantities, set budgets and cancel. Admins and billing members can see everything on the page.
+
+### Seats, pools and accepted quantities
+
+- A **seat** is used the first time someone is issued a token for the app in a calendar month (UTC). Removing them does not free it until the next month.
+- A **pool** (`app_pools`, or the tier's default) limits people using a floating tier at the same time. A full pool refuses new sign-ins.
+- The **accepted quantity** (`subscription_items`) is what the organisation pays for. Going over it blocks nobody and changes no bill: the organisation is warned until someone accepts more, or use falls.
 
 ## The key-value store and the resolver chain
 
@@ -133,24 +146,14 @@ Entitlements are KV rows under an app's owner namespace. There is no separate `a
 
 Reserved keys under the app owner:
 
-- `license:tier` — the user's tier (on user / team / org subject under app owner). Used by `seat` mode.
-- `license:tiers:<name>` — the menu of available tiers (on the app's self-owned subject, i.e. `app` subject + `app` owner). Operator-set, not user-grantable.
 - `license:perms:<name>` — app-declared permission identifiers (app subject, app owner). Operator-set.
-- `license:floating:max` — per-org pool size (org subject under app owner), with a fallback to the app's self-owned default (app subject, app owner). Used by `floating` mode.
 - `perm:<name>` — the actual permission grants (user / team / org subject under app owner). The values are the granted permissions, resolved through the chain.
 
-The `validateEntitlementKey` helper in `src/utilities/entitlements-endpoint.ts` enforces the namespace at the API layer — only `license:tier` and `perm:*` are user-grantable through the org endpoints; the `license:tiers:*` / `license:perms:*` schema keys are operator-only.
+The `validateEntitlementKey` helper in `src/utilities/entitlements-endpoint.ts` enforces the namespace at the API layer — only `perm:*` is user-grantable through the org endpoints; the `license:perms:*` schema keys are operator-only. Tiers are not entitlements: they come from the [access list](#access-lists).
 
 **Grantee-in-org constraint.** `assertGranteeInOrg` (`src/entitlements.ts`) 404s any user/team grantee that isn't part of the granting org. Apps are global, so the constraint is "grantee belongs to the granting org", not "grantee belongs to the app's org".
 
-**"Licensed" definition.** `isLicensed(dbClient, app, user, org)` branches on `app_licensing_mode`:
-
-- `none` → always licensed.
-- `usage` → licensed iff the user is a member of the org.
-- `seat` → `license:tier` resolves to a non-null value via the standard chain.
-- `floating` → a live `app_floating_sessions` row exists for `(app, org, user)`.
-
-`summariseLicensing` produces the per-org billing readout (assigned vs. active vs. pool max).
+**Who may sign in.** `checkAppAccess` (`src/app-access.ts`) decides, on every authorisation, code exchange and refresh. A free app is open to anyone. A licensed one needs an active organisation, membership, an active or trialing subscription, and a place on the access list. The entitlements claim carries the resulting tier and its kind (as `licensing_mode`).
 
 ## How it all composes
 

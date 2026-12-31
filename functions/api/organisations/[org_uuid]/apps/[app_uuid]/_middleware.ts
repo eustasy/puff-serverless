@@ -1,5 +1,6 @@
 import { readApp } from "../../../../../../src/apps.js"
 import { resultNegative } from "../../../../../../src/utilities/responses.js"
+import { isSiblingRoute } from "../../../../../../src/utilities/sibling-route.js"
 
 /**
  * Resolves the `[app_uuid]` segment to a registered, active app and stashes
@@ -12,6 +13,7 @@ import { resultNegative } from "../../../../../../src/utilities/responses.js"
  */
 const resolveApp: Handler<"app_uuid" | "org_uuid"> = async (context) => {
   const { data, params, next } = context
+  if (isSiblingRoute(context.request, "apps")) return next()
   const app_uuid = String(params.app_uuid)
 
   const result = await readApp(data.dbClient!, app_uuid)

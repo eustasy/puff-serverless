@@ -54,6 +54,7 @@ describe("GET /admin/apps/:app_uuid", () => {
     ["read", "load, appChanged from:body"],
     ["secrets/list", "load, appSecretsChanged from:body"],
     ["licensing/read", "load, appLicensingChanged from:body, appChanged from:body"],
+    ["meters/list", "load, appMetersChanged from:body, appPricingChanged from:body"],
     ["pricing/list", "load, appPricingChanged from:body, appLicensingChanged from:body"],
   ])("loads %s and refreshes it when it changes", async (fragment, trigger) => {
     const body = await (await visit(detail.onRequestGet, "/admin/apps/a1", { app_uuid: "a1", cookie })).text()
@@ -64,7 +65,7 @@ describe("GET /admin/apps/:app_uuid", () => {
 
   it("has every message area the fragments target", async () => {
     const body = await (await visit(detail.onRequestGet, "/admin/apps/a1", { app_uuid: "a1", cookie })).text()
-    for (const id of ["app-details-message", "app-secrets-message", "app-licensing-message", "app-pricing-message"]) {
+    for (const id of ["app-details-message", "app-secrets-message", "app-licensing-message", "app-pricing-message", "app-meters-message"]) {
       expect(body).toContain(`id="${id}"`)
     }
   })

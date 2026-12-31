@@ -3,7 +3,7 @@ import { listUsageRollups } from "../../../../src/usage.js"
 import { escapeHtml } from "../../../../src/utilities/escape.js"
 
 // Operator-only usage dashboard: recent daily rollups per org/app/metric,
-// with provider-sync state. Served at /api/admin/billing/usage behind
+// with the highest single report. Served at /api/admin/billing/usage behind
 // the operator gate. Optional ?org_uuid= filter. Read-only.
 
 export const onRequestGet: Handler = async (context) => {
@@ -22,7 +22,7 @@ export const onRequestGet: Handler = async (context) => {
       <th>App</th>
       <th>Metric</th>
       <th>Quantity</th>
-      <th>Synced</th>
+      <th>Highest report</th>
     </tr></thead><tbody>`
   if (result.rollups.length > 0) {
     for (const row of result.rollups) {
@@ -33,7 +33,7 @@ export const onRequestGet: Handler = async (context) => {
         <td>${escapeHtml(row.app_uuid)}</td>
         <td>${escapeHtml(row.metric)}</td>
         <td>${escapeHtml(String(row.quantity))}</td>
-        <td>${row.synced_at ? "yes" : "no"}</td>
+        <td>${escapeHtml(String(row.max_quantity))}</td>
       </tr>`
     }
   } else {

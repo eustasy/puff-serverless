@@ -87,6 +87,7 @@ applyTo: "**"
 - Confidential clients only: every app has one or more client secrets, stored hashed in `app_secrets`. A plaintext secret is shown once, on creation, and must never be logged or audited. Authenticated on `/oauth/token` via HTTP Basic or body params.
 - Access tokens are signed JWTs (`ES256`), not stored — verified by signature. Authorization codes and refresh tokens are stored in `oauth_grants` and consumed atomically.
 - Refresh-token rotation chains: each rotation links via `parent_grant_value`. Suspected reuse triggers `revokeRefreshTokenChain` on the whole chain (defence against stolen-refresh-token replay).
+- `checkAppAccess` runs at `/authorize`, on code exchange and on refresh. A licensed app needs a live subscription and a place on the organisation's access list; never issue a token on a path that skips it.
 - Signing key lives in the `KV_OAUTH_KEYS` namespace (`oauth:keys:active` / `oauth:keys:retired`); a daily cron rotates it automatically once a week via `src/oauth-keys-rotation.ts`. The Wrangler secrets `OAUTH_SIGNING_KEY_PRIVATE` / `OAUTH_SIGNING_KEY_PREVIOUS_PUBLIC` remain as a migration fallback (`src/oauth-keys.ts` reads KV first). The retired key stays in JWKS for a two-hour overlap so in-flight tokens validate through the transition. Full procedure and operator endpoints in `docs/Operations.md → OAuth signing-key rotation`.
 
 ## Audit log

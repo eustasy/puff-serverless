@@ -87,7 +87,7 @@ One additive migration on an existing table:
 
 - [x] Org list billing link — the org list is server-rendered by `functions/api/db/auth/organisations/list.ts` (not static `account.html`), so the per-row "Billing" link is gated there with `can(org.roles, "org:billing:read")`.
 - [x] `functions/organisations/[org_uuid]/billing.ts` — server-rendered billing page (Pages Function, mirrors `[org_uuid].ts`: session-presence check + redirect, real permission deferred to the HTMX-loaded fragments). Sections: current subscriptions (`/billing/summary`), payment-method portal button, billing history (`/billing/invoices/list`). No "upcoming invoice" — no local data source; next-billing date comes from `current_period_end`.
-- [ ] Self-serve "Subscribe" button on a per-app entitlements view — **deferred: there is no app/entitlements page in the UI today** (the org management fragment only shows teams/members). The `subscribe.ts` endpoint exists and lands back on the billing page; the button needs an app-entitlements page to live on first. Flagged for follow-up.
+- [x] Self-serve "Subscribe" button, on `/organisations/:org_uuid/apps/:app_uuid`. This replaced licensing modes with tiers, access lists and accepted quantities: see `docs/plans/org-apps.md`, which overrides this plan where they differ.
 
 ## Subscription lifecycle
 

@@ -14,7 +14,7 @@ export const onRequestGet: Handler = async (context) => {
       (app) => `<tr>
         <td>${escapeHtml(app.app_name)}</td>
         <td><code>${escapeHtml(app.client_id)}</code></td>
-        <td>${escapeHtml(app.app_licensing_mode)}</td>
+        <td>${app.app_free ? "Free" : "Licensed"}</td>
         <td>${app.app_active ? "Active" : "Disabled"}</td>
         <td><a href="${escapeHtml(pageUrl(app.app_uuid))}" aria-label="Manage ${escapeHtml(app.app_name)}">Manage</a></td>
       </tr>`

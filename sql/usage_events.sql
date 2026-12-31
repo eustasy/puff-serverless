@@ -15,4 +15,4 @@ CREATE TABLE public.usage_events (
     CONSTRAINT usage_events_app_uuid_idempotency_key_unique UNIQUE (app_uuid, idempotency_key),
     INDEX idx_usage_events_app_uuid_org_uuid (app_uuid, org_uuid ASC),
     INDEX idx_usage_events_occurred_at (occurred_at ASC)
-) LOCALITY REGIONAL BY TABLE IN PRIMARY REGION
+) LOCALITY REGIONAL BY TABLE IN PRIMARY REGION;

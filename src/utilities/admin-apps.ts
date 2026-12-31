@@ -2,7 +2,8 @@
 // (functions/api/admin/apps/): form parsing, app lookup, auditing, and the
 // HTML fragments more than one of them renders.
 
-import { type AppDetails, LICENSING_MODES, isAppLicensingMode, readAppForOperator } from "../apps.js"
+import { type AppDetails, readAppForOperator } from "../apps.js"
+import type { TierKind } from "../app-tiers.js"
 import { emitFromContext } from "../hooks/dispatch.js"
 import type { EventType } from "../hooks/events.js"
 import type { EmitContext } from "../hooks/types.js"
@@ -12,6 +13,9 @@ import { htmlResponse, resultNegative } from "./responses.js"
 import { validateDisplayName } from "./validation.js"
 
 const MAX_APP_NAME_LENGTH = 100
+
+/** How each kind of tier is described to people. */
+export const TIER_KIND_LABELS: Record<TierKind, string> = { seat: "Named seats", floating: "Floating", usage: "Fixed price" }
 
 /** Reads the form body, or returns the 400 fragment to send back. */
 export async function readForm(request: Request): Promise<FormData | Response> {
@@ -40,11 +44,11 @@ export function parseAppDetails(form: FormData): AppDetails | { error: string } 
   if (invalidName) return { error: invalidName }
   const redirects = parseRedirectUris(field(form, "redirect_uris"))
   if ("error" in redirects) return redirects
-  const app_licensing_mode = field(form, "licensing_mode")
-  if (!isAppLicensingMode(app_licensing_mode)) return { error: "Choose a licensing mode." }
+  const licensing = field(form, "licensing")
+  if (licensing !== "free" && licensing !== "licensed") return { error: "Choose whether the app is free or licensed." }
   const trial = parseTrialDays(field(form, "trial_days"))
   if ("error" in trial) return trial
-  return { app_name, redirect_uris: redirects.uris, app_licensing_mode, app_default_trial_days: trial.days }
+  return { app_name, redirect_uris: redirects.uris, app_free: licensing === "free", app_default_trial_days: trial.days }
 }
 
 /** Records an operator's change to an app. Never pass a secret or its hash in `metadata`. */
@@ -102,8 +106,6 @@ export function secretOnceFragment(
 
 /** The form fields shared by registration and editing. */
 export function appDetailsFields(app?: AppRow): string {
-  const mode = app?.app_licensing_mode ?? "none"
-  const options = LICENSING_MODES.map((value) => `<option value="${value}"${value === mode ? " selected" : ""}>${value}</option>`).join("")
   return `<div class="form-group">
       <label for="app-name">Name</label>
       <input type="text" id="app-name" name="name" maxlength="${MAX_APP_NAME_LENGTH}" value="${escapeHtml(app?.app_name)}" required>
@@ -114,8 +116,11 @@ export function appDetailsFields(app?: AppRow): string {
 ${escapeHtml(app?.redirect_uris.join("\n"))}</textarea>
     </div>
     <div class="form-group">
-      <label for="app-licensing-mode">Licensing mode</label>
-      <select id="app-licensing-mode" name="licensing_mode">${options}</select>
+      <label for="app-licensing">Licensing</label>
+      <select id="app-licensing" name="licensing">
+        <option value="free">Free: anyone can sign in</option>
+        <option value="licensed"${app && !app.app_free ? " selected" : ""}>Licensed: organisations subscribe and choose who has access</option>
+      </select>
     </div>
     <div class="form-group">
       <label for="app-trial-days">Trial days (blank for no trial)</label>

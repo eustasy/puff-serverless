@@ -90,14 +90,14 @@ describe("buildUserInfoClaims", () => {
   })
 
   it("omits puff:entitlements when the app resolves but has no entitlements", async () => {
-    mocks.readAppByClientId.mockResolvedValue({ success: true, app: { app_uuid: "a1", app_licensing_mode: "seat" }, status: 200 })
+    mocks.readAppByClientId.mockResolvedValue({ success: true, app: { app_uuid: "a1", app_free: false }, status: 200 })
     mocks.buildEntitlementsClaim.mockResolvedValue({ success: true, entitlements: null, status: 200 })
     const claims = await build(payload({ scope: "openid puff:entitlements", client_id: "c1", org_uuid: "o1" }))
     expect(claims).toEqual({ sub: "u1" })
   })
 
   it("resolves puff:entitlements from the token's app + org context", async () => {
-    mocks.readAppByClientId.mockResolvedValue({ success: true, app: { app_uuid: "a1", app_licensing_mode: "seat" }, status: 200 })
+    mocks.readAppByClientId.mockResolvedValue({ success: true, app: { app_uuid: "a1", app_free: false }, status: 200 })
     mocks.buildEntitlementsClaim.mockResolvedValue({ success: true, entitlements: { tier: "pro" }, status: 200 })
     const claims = await build(payload({ scope: "openid puff:entitlements", client_id: "c1", org_uuid: "o1" }))
     expect(claims["puff:entitlements"]).toEqual({ tier: "pro" })

@@ -11,7 +11,7 @@ function changedFields(app: AppRow, details: AppDetails): string[] {
   return (Object.keys(details) as (keyof AppDetails)[]).filter((key) => String(app[key]) !== String(details[key]))
 }
 
-/** Saves an app's name, redirect URIs, licensing mode and trial length. */
+/** Saves an app's name, redirect URIs, licensing and trial length. */
 export const onRequestPost: Handler<"app_uuid"> = async (context) => {
   const form = await readForm(context.request)
   if (form instanceof Response) return form
@@ -20,9 +20,9 @@ export const onRequestPost: Handler<"app_uuid"> = async (context) => {
 
   const app = await loadApp(context)
   if (app instanceof Response) return app
-  const startsLicensing = app.app_licensing_mode === "none" && details.app_licensing_mode !== "none"
-  if (startsLicensing && field(form, "confirm_mode") !== "yes") {
-    return resultNegative("Organisations without a subscription will lose access. Tick the confirmation to change the licensing mode.", 409)
+  const startsLicensing = app.app_free && !details.app_free
+  if (startsLicensing && field(form, "confirm_licensing") !== "yes") {
+    return resultNegative("Organisations without a subscription will lose access. Tick the confirmation to make the app licensed.", 409)
   }
 
   const result = await updateApp(context.data.dbClient!, app.app_uuid, details)

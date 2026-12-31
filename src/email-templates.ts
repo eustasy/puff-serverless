@@ -1,6 +1,7 @@
 // Transactional email templates. Pure string builders — no I/O, no env access.
 // Each builder returns matching plain-text and HTML bodies plus a subject line.
 
+import { formatMoney } from "./pricing.js"
 import { escapeHtml } from "./utilities/escape.js"
 
 export interface EmailContent {
@@ -111,6 +112,75 @@ export function organisationInvitationEmail(link: string, organisationName: stri
       `<p>You have been invited to join the organisation <strong>${escapeHtml(organisationName)}</strong>.</p>
     <p><a href="${escapeHtml(link)}">Accept invitation</a></p>
     <p>You can sign in, or create an account if you do not have one. This invitation expires in 7 days. If you were not expecting it, you can ignore this email.</p>`
+    ),
+  }
+}
+
+export interface UnderLicensedDetails {
+  org_name: string
+  app_name: string
+  /** The tier's display name. */
+  label: string
+  in_use: number
+  accepted: number
+  extra: { cents: number; currency: string; interval: "month" | "year" } | null
+}
+
+/** Warns that an organisation uses more of a tier than it has accepted paying for. `link` is its page for the app. */
+export function underLicensedEmail(link: string, details: UnderLicensedDetails): EmailContent {
+  const { org_name, app_name, label, in_use, accepted, extra } = details
+  const heading = `${org_name} is using more of ${app_name} than it pays for`
+  const use = `${org_name} is using ${in_use} on the ${label} tier of ${app_name}, and has accepted paying for ${accepted}.`
+  const effect = "Everyone keeps their access, and your bill has not changed."
+  const cost = extra
+    ? ` Accepting ${in_use} would add ${formatMoney(extra.cents, extra.currency)} a ${extra.interval} to your bill, before any tax.`
+    : ""
+  const action = `You can accept the higher number or remove access on the app's page.${cost}`
+  return {
+    subject: heading,
+    text: `${use} ${effect}\n\n${action}\n\n${link}`,
+    html: layout(
+      heading,
+      `<p>${escapeHtml(use)} ${effect}</p>
+    <p>${escapeHtml(action)}</p>
+    <p><a href="${escapeHtml(link)}">Review licences for ${escapeHtml(app_name)}</a></p>`
+    ),
+  }
+}
+
+export interface BudgetEmailDetails {
+  org_name: string
+  app_name: string
+  kind: "warning" | "limit"
+  amount_cents: number
+  /** What the month is due to cost, before any limit. */
+  projected_cents: number
+  currency: string
+}
+
+/** Says that metered use has reached the warning amount or the limit of a budget. `link` is the organisation's page for the app. */
+export function budgetEmail(link: string, details: BudgetEmailDetails): EmailContent {
+  const { org_name, app_name, kind, currency } = details
+  const amount = formatMoney(details.amount_cents, currency)
+  const atLimit = kind === "limit"
+  const heading = atLimit
+    ? `${org_name} has reached its limit for ${app_name}`
+    : `${org_name} has reached its budget warning for ${app_name}`
+  const use = atLimit
+    ? `Metered use of ${app_name} has reached the ${amount} limit set for this month.`
+    : `Metered use of ${app_name} is due to cost ${formatMoney(details.projected_cents, currency)} this month, before any tax. You asked to be told at ${amount}.`
+  const effect = atLimit
+    ? `${app_name} has been told to stop further metered use. You will not be charged more than the limit for it, and nobody loses access.`
+    : "Nothing has been stopped."
+  const action = "You can change the budget on the app's page."
+  return {
+    subject: heading,
+    text: `${use} ${effect}\n\n${action}\n\n${link}`,
+    html: layout(
+      heading,
+      `<p>${escapeHtml(use)} ${escapeHtml(effect)}</p>
+    <p>${escapeHtml(action)}</p>
+    <p><a href="${escapeHtml(link)}">Review the budget for ${escapeHtml(app_name)}</a></p>`
     ),
   }
 }

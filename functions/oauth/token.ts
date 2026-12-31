@@ -9,8 +9,10 @@
 
 import { oauthErrorResponse } from "../../src/oauth.js"
 import { verifyAppCredentials } from "../../src/apps.js"
+import { checkShortfalls } from "../../src/shortfalls.js"
 import { parseBasicAuth } from "../../src/utilities/oauth-token.js"
-import { handleAuthorizationCodeGrant, handleRefreshTokenGrant } from "../../src/utilities/oauth-token-grants.js"
+import { handleAuthorizationCodeGrant, handleRefreshTokenGrant, type OnSeatUsed } from "../../src/utilities/oauth-token-grants.js"
+import { withOwnConnection } from "../../src/utilities/own-connection.js"
 
 export const onRequestPost: Handler = async (context) => {
   const { request, env, data } = context
@@ -47,11 +49,19 @@ export const onRequestPost: Handler = async (context) => {
   const grant_type = form.get("grant_type") || ""
   const issuer = (env.APP_URL || "").replace(/\/$/, "")
 
+  const onSeatUsed: OnSeatUsed = (org_uuid) => {
+    context.waitUntil(
+      withOwnConnection(env, "Under-licensed check", async (ownClient) => {
+        await checkShortfalls(ownClient, env, app, org_uuid)
+      })
+    )
+  }
+
   if (grant_type === "authorization_code") {
-    return handleAuthorizationCodeGrant(env, dbClient, app, form, issuer)
+    return handleAuthorizationCodeGrant(env, dbClient, app, form, issuer, onSeatUsed)
   }
   if (grant_type === "refresh_token") {
-    return handleRefreshTokenGrant(env, dbClient, app, form, issuer)
+    return handleRefreshTokenGrant(env, dbClient, app, form, issuer, onSeatUsed)
   }
   return oauthErrorResponse("unsupported_grant_type", `grant_type "${grant_type}" is not supported`)
 }

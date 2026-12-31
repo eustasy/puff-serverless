@@ -4,13 +4,13 @@
 // change the bytes and break the HMAC).
 
 import { methodNotAllowed } from "../../../src/utilities/responses.js"
-import { verifyStripeSignature } from "../../../src/billing-stripe.js"
+import { createStripeProvider, verifyStripeSignature } from "../../../src/billing-stripe.js"
 import { handleStripeWebhookEvent, type StripeEvent } from "../../../src/billing-webhook.js"
 
 export const onRequestPost: Handler = async (context) => {
   const signingSecret = context.env.STRIPE_WEBHOOK_SIGNING_SECRET
-  if (!signingSecret) {
-    console.error("billing webhook: STRIPE_WEBHOOK_SIGNING_SECRET is not configured.")
+  if (!signingSecret || !context.env.STRIPE_SECRET_KEY) {
+    console.error("billing webhook: STRIPE_WEBHOOK_SIGNING_SECRET or STRIPE_SECRET_KEY is not configured.")
     return new Response("Webhook not configured.", { status: 503 })
   }
 
@@ -32,7 +32,7 @@ export const onRequestPost: Handler = async (context) => {
   }
 
   const dbClient = context.data.dbClient!
-  const result = await handleStripeWebhookEvent(dbClient, context, event)
+  const result = await handleStripeWebhookEvent(dbClient, context, event, createStripeProvider(context.env))
   return new Response(null, { status: result.status })
 }
 

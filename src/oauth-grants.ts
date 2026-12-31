@@ -7,6 +7,8 @@
 // "invalid grant" outcome — used / expired / wrong type / wrong client /
 // missing — is a single negative envelope.
 
+import { dbError } from "./utilities/db-error.js"
+
 export const AUTHORIZATION_CODE_TTL_SECONDS = 5 * 60 // 5 minutes
 export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60 // 30 days
 
@@ -15,7 +17,7 @@ interface CreateAuthorizationCodeInput {
   app_uuid: string
   /**
    * Org context the user picked at /authorize time. Null when no licensed
-   * org applies (i.e. the app's licensing mode is `none` or the org context
+   * org applies (i.e. the app is free or the org context
    * wasn't supplied). The token endpoint propagates this onto refresh tokens
    * and the entitlements claim baked into the access token.
    */
@@ -214,6 +216,24 @@ export async function consumeRefreshToken(
       details: error instanceof Error ? error.message : String(error),
       status: 500,
     }
+  }
+}
+
+/** Reads a refresh token that could be exchanged now, without using it up. */
+export async function findRefreshToken(
+  dbClient: DbClient,
+  token: string,
+  app_uuid: string
+): Promise<Envelope<{ grant: Pick<OAuthGrantRow, "org_uuid" | "user_uuid"> | null }>> {
+  try {
+    const { rows } = await dbClient.query(
+      `SELECT org_uuid, user_uuid FROM oauth_grants
+        WHERE grant_value = $1 AND grant_type = 'refresh_token' AND app_uuid = $2 AND is_used = FALSE AND expires_at > now()`,
+      [token, app_uuid]
+    )
+    return { success: true, grant: rows[0] ?? null, status: 200 }
+  } catch (error) {
+    return dbError("findRefreshToken", "Could not read refresh token.", error)
   }
 }
 

@@ -7,7 +7,8 @@ import { htmlResponse, resultNegative, methodNotAllowed } from "../../../src/uti
  * Lists the organisations the authenticated user belongs to, with the roles
  * they hold in each. Each row links to that organisation's dedicated
  * management page (`/organisations/:org_uuid`). When the viewer holds
- * `org:billing:read` a Billing link is also shown.
+ * `org:entitlements:read` an Apps link is also shown, and with `org:billing:read`
+ * a Billing link.
  */
 export const onRequestGet: Handler = async (context) => {
   const result = await listOrganisationsForUser(context.data.dbClient!, context.data.user_uuid!)
@@ -23,10 +24,11 @@ export const onRequestGet: Handler = async (context) => {
     const disabled = org.org_active ? "" : " (disabled)"
     const pagePath = `/organisations/${encodeURIComponent(org.org_uuid)}`
     const billingLink = can(org.roles, "org:billing:read") ? ` <a class="btn-safe" href="${pagePath}/billing">Billing</a>` : ""
+    const appsLink = can(org.roles, "org:entitlements:read") ? ` <a class="btn-safe" href="${pagePath}/apps">Apps</a>` : ""
     html += `<li>
       <strong>${escapeHtml(org.org_name)}</strong>${disabled}
       — ${escapeHtml(org.roles.join(", "))}
-      <a class="btn-safe" href="${pagePath}">Manage</a>${billingLink}
+      <a class="btn-safe" href="${pagePath}">Manage</a>${appsLink}${billingLink}
     </li>`
   }
   html += "</ul>"

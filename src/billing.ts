@@ -14,7 +14,8 @@
 //     (`billing-webhook.ts`) is the layer that synchronises provider state
 //     back into these rows.
 
-import { LICENSE_TIERS_PREFIX } from "./apps.js"
+import { isTierSubscribed, tierUse } from "./app-tiers.js"
+import { costOf, type PriceBand } from "./pricing.js"
 import { Rollback, runInTransaction } from "./utilities/transaction.js"
 
 export const SUBSCRIPTION_STATUSES = ["trialing", "active", "past_due", "canceled", "paused", "incomplete"] as const
@@ -23,6 +24,11 @@ export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number]
 // Statuses under which an app counts as licensed. Payment-up-front, zero
 // grace: only `active` and `trialing` are entitled. See `entitlements.ts`.
 export const ENTITLED_STATUSES: readonly SubscriptionStatus[] = ["active", "trialing"]
+
+/** Whether a subscription is over, or never started, so that another can take its place. */
+export function isClosedSubscription(status: SubscriptionStatus): boolean {
+  return status === "canceled" || status === "incomplete"
+}
 
 // --- Provider adapter interface -------------------------------------------
 
@@ -37,7 +43,35 @@ export interface ProviderSubscription {
   current_period_end: Date
   trial_end: Date | null
   cancel_at: Date | null
+  /** When it was asked to end, or once it has ended, when that was. */
   canceled_at: Date | null
+  /** When the provider created it, which tells an old subscription from its replacement. */
+  created_at: Date | null
+  items: { id: string; price_id: string; quantity: number }[]
+}
+
+/** An amount to bill once. The provider ignores a repeat with the same key. */
+export interface ProviderCharge {
+  amountCents: number
+  currency: string
+  description: string
+  idempotencyKey: string
+}
+
+/** A price as the provider holds it. */
+export interface ProviderPrice {
+  currency: string
+  /** Empty for a one-off price. */
+  interval: string
+  interval_count: number
+  active: boolean
+  /** Billed from usage reported to the provider, not from a quantity. */
+  metered: boolean
+  tiers_mode: "graduated" | "volume" | null
+  /** Charged per group of units, so a band price is not the price of one. */
+  packaged: boolean
+  /** Empty when the price has no fixed amount. */
+  bands: PriceBand[]
 }
 
 export interface ProviderCheckoutSession {
@@ -67,27 +101,23 @@ export interface BillingProvider {
   /** Updates mutable fields on an existing provider customer (e.g. the email). */
   updateCustomer(providerCustomerId: string, input: { email: string | null }): Promise<void>
 
-  createSubscription(input: {
-    customerId: string
-    priceId: string
-    trialDays?: number | null
-    metadata?: Record<string, string>
-    idempotencyKey?: string
-  }): Promise<ProviderSubscription>
-
-  updateSubscription(
+  /**
+   * Sets the quantity of one line, adding the line when `itemId` is null. Throws
+   * without changing the subscription when a payment it needs is declined.
+   */
+  setItemQuantity(
     providerSubscriptionId: string,
-    input: {
-      priceId?: string
-      prorationBehavior?: ProrationBehavior
-    }
+    input: { itemId: string | null; priceId: string; quantity: number; prorationBehavior: ProrationBehavior }
   ): Promise<ProviderSubscription>
 
-  cancelSubscription(providerSubscriptionId: string, input: { immediately: boolean }): Promise<ProviderSubscription>
+  getSubscription(providerSubscriptionId: string): Promise<ProviderSubscription>
+
+  /** Cancels at the end of the current period. */
+  cancelSubscription(providerSubscriptionId: string): Promise<ProviderSubscription>
 
   createCheckoutSession(input: {
     customerId: string
-    priceId: string
+    lines: { priceId: string; quantity: number }[]
     trialDays?: number | null
     successUrl: string
     cancelUrl: string
@@ -100,11 +130,23 @@ export interface BillingProvider {
    */
   createBillingPortalSession(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>
 
+  /** Reads a price, or null when the provider has no such price. */
+  getPrice(priceId: string): Promise<ProviderPrice | null>
+
+  /** Adds an amount to a subscription's next invoice. */
+  createInvoiceItem(input: { customerId: string; subscriptionId: string } & ProviderCharge): Promise<{ id: string }>
+
   /**
-   * Reports a usage total to the provider's metering API. `identifier` makes
-   * the call idempotent so a retried rollup sync does not double-bill.
+   * Invoices amounts on their own, now. Nothing else the customer owes is
+   * included. The subscription's payment method pays. Safe to repeat: the
+   * customer is not charged until the last step.
    */
-  recordMeterEvent(input: { eventName: string; customerId: string; value: number; identifier: string; timestamp?: number }): Promise<void>
+  createInvoice(input: {
+    customerId: string
+    subscriptionId: string
+    idempotencyKey: string
+    charges: ProviderCharge[]
+  }): Promise<{ id: string; itemIds: string[] }>
 
   /**
    * Verifies a webhook payload against the signature header using the signing
@@ -123,12 +165,12 @@ export interface BillingProvider {
 const CUSTOMER_COLUMNS = "org_uuid, provider, provider_customer_id, default_payment_method_id, tax_id, billing_email, synced_email"
 
 const SUBSCRIPTION_COLUMNS =
-  "subscription_uuid, org_uuid, app_uuid, provider, provider_subscription_id, status, tier, current_period_start, current_period_end, cancel_at, canceled_at, trial_end, created_at"
+  "subscription_uuid, org_uuid, app_uuid, provider, provider_subscription_id, status, current_period_start, current_period_end, cancel_at, canceled_at, trial_end, created_at"
 
 const INVOICE_COLUMNS =
   "invoice_uuid, org_uuid, subscription_uuid, provider, provider_invoice_id, status, amount_cents, currency, period_start, period_end, due_at, paid_at, hosted_invoice_url, created_at"
 
-const PRICING_COLUMNS = "pricing_uuid, app_uuid, tier, price_cents, currency, billing_interval, provider_price_id"
+const PRICING_COLUMNS = "pricing_uuid, app_uuid, tier, price_cents, currency, billing_interval, provider_price_id, price_bands"
 
 // The error-only envelope variant, assignable to any `Envelope<T>`.
 type ErrorEnvelope = {
@@ -138,12 +180,13 @@ type ErrorEnvelope = {
   status: number
 }
 
-// Maps a thrown adapter error to the canonical 502 envelope.
-function providerError(fn: string, error: unknown): ErrorEnvelope {
+/** Maps a thrown adapter error to the canonical 502 envelope. Only a declined card's reason is written for the customer to read. */
+export function providerError(fn: string, error: unknown): ErrorEnvelope {
   console.error(`Error in ${fn} (provider):`, error)
+  const declined = error instanceof Error && "type" in error && error.type === "card_error"
   return {
     error: true,
-    message: "The payment provider could not complete the request.",
+    message: declined ? error.message : "The payment provider could not complete the request.",
     details: error instanceof Error ? error.message : String(error),
     status: 502,
   }
@@ -220,77 +263,80 @@ export async function listPricing(dbClient: DbClient, app_uuid: string): Promise
   )
 }
 
-/** The pricing row for a single `(app, tier)`, or null when none is defined. */
-export async function getPricing(
-  dbClient: DbClient,
-  app_uuid: string,
-  tier: string
-): Promise<Envelope<{ pricing: BillingPricingRow | null }>> {
-  return readRow<"pricing", BillingPricingRow>(
-    dbClient,
-    "pricing",
-    `SELECT ${PRICING_COLUMNS} FROM billing_pricing
-        WHERE app_uuid = $1 AND tier = $2 LIMIT 1`,
-    [app_uuid, tier],
-    "getPricing",
-    "Could not read pricing."
-  )
-}
-
-/** Whether any subscription to this tier of the app is not canceled. Throws on a DB error. */
-export async function hasLiveSubscriptionOnTier(dbClient: DbClient, app_uuid: string, tier: string): Promise<boolean> {
-  const { rows } = await dbClient.query("SELECT 1 FROM subscriptions WHERE app_uuid = $1 AND tier = $2 AND status <> 'canceled' LIMIT 1", [
-    app_uuid,
-    tier,
-  ])
-  return rows.length > 0
-}
-
-export interface PricingInput {
-  tier: string
-  /** Minor units, e.g. 3000 for 30.00. */
-  price_cents: number
-  currency: string
-  billing_interval: string
-  provider_price_id: string
-}
-
-/** What is wrong with a price, as a message for the operator, or null when it is valid. */
-export function pricingProblem(input: PricingInput): string | null {
-  if (!Number.isSafeInteger(input.price_cents) || input.price_cents < 0) {
-    return "Enter the price in cents as a whole number, for example 3000."
+/** Why a provider price cannot be sold, as a message for the operator, or null when it can. */
+function priceProblem(price: ProviderPrice | null): string | null {
+  if (!price) return "Stripe has no price with that ID."
+  if (!price.active) return "That Stripe price is archived."
+  if (price.metered) return "That is a metered price. Set up metered charges on the app instead."
+  if (!price.interval) return "That is a one-off price. Use a recurring one."
+  if ((price.interval !== "month" && price.interval !== "year") || price.interval_count !== 1) {
+    return "The price must be billed every month or every year."
   }
-  if (!/^[a-z]{3}$/.test(input.currency)) return "Currency must be a three-letter lowercase code, for example usd."
-  if (input.billing_interval !== "month" && input.billing_interval !== "year") return "The billing interval must be month or year."
-  if (!/^price_\w+$/.test(input.provider_price_id)) return "The Stripe price ID must start with price_."
+  if (price.tiers_mode === "volume") return "That price uses volume bands. Use graduated bands, where each band has its own rate."
+  if (price.packaged) return "That price is charged per package of units. Use a price per unit."
+  if (price.bands.length === 0) return "That price has no fixed amount."
   return null
 }
 
 /**
- * Creates or replaces the price of a tier the app declares. Applies to new
- * checkouts and tier changes; existing subscriptions keep their provider price.
+ * Creates or replaces the price of one of the app's tiers. Everything but the
+ * ID is read from the provider, so what Puff shows is what is charged.
  */
-export async function setPricing(dbClient: DbClient, app_uuid: string, input: PricingInput): Promise<Envelope> {
-  const invalid = pricingProblem(input)
-  if (invalid) return { success: false, message: invalid, status: 400 }
+export async function setPricing(
+  dbClient: DbClient,
+  provider: BillingProvider,
+  app_uuid: string,
+  input: { tier: string; provider_price_id: string }
+): Promise<Envelope> {
+  if (!/^price_\w+$/.test(input.provider_price_id)) {
+    return { success: false, message: "The Stripe price ID must start with price_.", status: 400 }
+  }
+  let price: ProviderPrice | null
+  try {
+    price = await provider.getPrice(input.provider_price_id)
+  } catch (error) {
+    return providerError("setPricing", error)
+  }
+  const problem = priceProblem(price)
+  if (!price || problem) return { success: false, message: problem ?? "Unknown price.", status: 400 }
+  const { currency, interval, bands } = price
   try {
     return await runInTransaction(dbClient, async (): Promise<Envelope> => {
-      const declared = await dbClient.query(
-        "SELECT 1 FROM app_key_values WHERE app_uuid = $1 AND owner_app_uuid = $1 AND kv_key = $2 LIMIT 1",
-        [app_uuid, `${LICENSE_TIERS_PREFIX}${input.tier}`]
-      )
+      const declared = await dbClient.query("SELECT 1 FROM app_tiers WHERE app_uuid = $1 AND tier = $2 LIMIT 1", [app_uuid, input.tier])
       if (declared.rows.length === 0) {
-        throw new Rollback<Envelope>({ success: false, message: "Choose a tier this app declares.", status: 400 })
+        throw new Rollback<Envelope>({ success: false, message: "Choose one of this app's tiers.", status: 400 })
+      }
+      const { rows } = await dbClient.query(
+        "SELECT tier, currency, billing_interval, provider_price_id FROM billing_pricing WHERE app_uuid = $1",
+        [app_uuid]
+      )
+      const prices = rows as Pick<BillingPricingRow, "tier" | "currency" | "billing_interval" | "provider_price_id">[]
+      const others = prices.filter((row) => row.tier !== input.tier)
+      if (others.some((row) => row.currency !== currency || row.billing_interval !== interval)) {
+        const message = "All of an app's prices must use the same currency and billing interval."
+        throw new Rollback<Envelope>({ success: false, message, status: 409 })
+      }
+      // Subscription lines are matched to tiers by price ID, so tiers cannot share one, and replacing one loses its lines.
+      if (others.some((row) => row.provider_price_id === input.provider_price_id)) {
+        const message = "Another tier already uses that Stripe price. Create a separate price for this tier."
+        throw new Rollback<Envelope>({ success: false, message, status: 409 })
+      }
+      const replaced = prices.some((row) => row.tier === input.tier && row.provider_price_id !== input.provider_price_id)
+      if (replaced && (await isTierSubscribed(dbClient, app_uuid, input.tier))) {
+        const message = "A current subscription uses this tier's price, so it cannot be replaced. Add a new tier instead."
+        throw new Rollback<Envelope>({ success: false, message, status: 409 })
       }
       await dbClient.query(
         `INSERT INTO billing_pricing (${PRICING_COLUMNS})
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (app_uuid, tier) DO UPDATE SET
            price_cents = excluded.price_cents,
            currency = excluded.currency,
            billing_interval = excluded.billing_interval,
-           provider_price_id = excluded.provider_price_id`,
-        [crypto.randomUUID(), app_uuid, input.tier, input.price_cents, input.currency, input.billing_interval, input.provider_price_id]
+           provider_price_id = excluded.provider_price_id,
+           price_bands = excluded.price_bands`,
+        // price_cents is the price of one unit, used to put tiers in order.
+        [crypto.randomUUID(), app_uuid, input.tier, costOf(bands, 1), currency, interval, input.provider_price_id, JSON.stringify(bands)]
       )
       return { success: true, status: 200 }
     })
@@ -305,17 +351,12 @@ export async function setPricing(dbClient: DbClient, app_uuid: string, input: Pr
   }
 }
 
-/** Removes a tier's price. Refused while a subscription on the tier is live. */
+/** Removes a tier's price. Refused while an access list or a current subscription uses the tier. */
 export async function removePricing(dbClient: DbClient, app_uuid: string, tier: string): Promise<Envelope> {
   try {
     return await runInTransaction(dbClient, async (): Promise<Envelope> => {
-      if (await hasLiveSubscriptionOnTier(dbClient, app_uuid, tier)) {
-        throw new Rollback<Envelope>({
-          success: false,
-          message: "This price is in use by a current subscription, so it cannot be removed.",
-          status: 409,
-        })
-      }
+      const use = await tierUse(dbClient, app_uuid, tier)
+      if (use) throw new Rollback<Envelope>({ success: false, message: use, status: 409 })
       const { rowCount } = await dbClient.query("DELETE FROM billing_pricing WHERE app_uuid = $1 AND tier = $2", [app_uuid, tier])
       if (!rowCount) throw new Rollback<Envelope>({ success: false, message: "Price not found.", status: 404 })
       return { success: true, status: 200 }
@@ -587,23 +628,32 @@ export async function reconcileBillingEmails(
 
 // --- Subscriptions ---------------------------------------------------------
 
+// The columns of a subscription `s` of app `a` for display, with its lines in words, e.g. `basic x 40, pro x 10`.
+const LISTED_COLUMNS = `${SUBSCRIPTION_COLUMNS.split(", ")
+  .map((column) => `s.${column}`)
+  .join(", ")}, a.app_name,
+  COALESCE((SELECT string_agg(i.tier || ' x ' || i.accepted_quantity::STRING, ', ' ORDER BY i.tier)
+              FROM subscription_items i WHERE i.subscription_uuid = s.subscription_uuid AND i.accepted_quantity > 0), '') AS lines`
+
+export type ListedSubscriptionRow = SubscriptionRow & { app_name: string; lines: string }
+
 /** All subscriptions for an org, newest first. */
-export async function listSubscriptions(dbClient: DbClient, org_uuid: string): Promise<Envelope<{ subscriptions: SubscriptionRow[] }>> {
-  return readList<"subscriptions", SubscriptionRow>(
+export async function listSubscriptions(
+  dbClient: DbClient,
+  org_uuid: string
+): Promise<Envelope<{ subscriptions: ListedSubscriptionRow[] }>> {
+  return readList<"subscriptions", ListedSubscriptionRow>(
     dbClient,
     "subscriptions",
-    `SELECT ${SUBSCRIPTION_COLUMNS} FROM subscriptions
-        WHERE org_uuid = $1 ORDER BY created_at DESC`,
+    `SELECT ${LISTED_COLUMNS} FROM subscriptions s JOIN apps a ON a.app_uuid = s.app_uuid
+        WHERE s.org_uuid = $1 ORDER BY s.created_at DESC`,
     [org_uuid],
     "listSubscriptions",
     "Could not list subscriptions."
   )
 }
 
-export type OperatorSubscriptionRow = SubscriptionRow & {
-  org_name: string
-  app_name: string
-}
+export type OperatorSubscriptionRow = ListedSubscriptionRow & { org_name: string }
 
 /**
  * Operator view: every subscription across all orgs, newest first, with the
@@ -613,32 +663,18 @@ export async function listAllSubscriptions(
   dbClient: DbClient,
   opts: { limit?: number; offset?: number } = {}
 ): Promise<Envelope<{ subscriptions: OperatorSubscriptionRow[] }>> {
-  const limit = opts.limit ?? 200
-  const offset = opts.offset ?? 0
-  try {
-    const { rows } = await dbClient.query(
-      `SELECT s.subscription_uuid, s.org_uuid, s.app_uuid, s.provider,
-              s.provider_subscription_id, s.status, s.tier,
-              s.current_period_start, s.current_period_end, s.cancel_at,
-              s.canceled_at, s.trial_end, s.created_at,
-              o.org_name, a.app_name
-         FROM subscriptions s
+  return readList<"subscriptions", OperatorSubscriptionRow>(
+    dbClient,
+    "subscriptions",
+    `SELECT ${LISTED_COLUMNS}, o.org_name FROM subscriptions s
          JOIN organisations o ON o.org_uuid = s.org_uuid
          JOIN apps a ON a.app_uuid = s.app_uuid
         ORDER BY s.created_at DESC
         LIMIT $1 OFFSET $2`,
-      [limit, offset]
-    )
-    return { success: true, subscriptions: rows, status: 200 }
-  } catch (error) {
-    console.error("Error in listAllSubscriptions:", error)
-    return {
-      error: true,
-      message: "Could not list subscriptions.",
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
-  }
+    [opts.limit ?? 200, opts.offset ?? 0],
+    "listAllSubscriptions",
+    "Could not list subscriptions."
+  )
 }
 
 /** A single subscription by uuid, or null. */
@@ -659,7 +695,7 @@ export async function getSubscription(
 
 /**
  * The org's subscription for one app (there is at most one — UNIQUE on
- * `(org_uuid, app_uuid)`), or null. This is the row `isLicensed` consults.
+ * `(org_uuid, app_uuid)`), or null. This is the row the access check reads.
  */
 export async function getSubscriptionForApp(
   dbClient: DbClient,
@@ -678,175 +714,13 @@ export async function getSubscriptionForApp(
 }
 
 /**
- * Creates a subscription directly at the provider and records the local row.
- * Used where a payment method already exists (operator/comp flows, or after
- * checkout capture). Self-serve signup goes through `startSubscriptionCheckout`
- * instead, where the row is created later by the webhook.
- *
- * `tier` must resolve to a `billing_pricing` row for the app. Returns a 409 if
- * the org already has a subscription for this app.
- */
-export async function createSubscription(
-  dbClient: DbClient,
-  provider: BillingProvider,
-  input: {
-    org_uuid: string
-    app_uuid: string
-    tier: string
-    customerId: string
-    trialDays?: number | null
-  }
-): Promise<Envelope<{ subscription: SubscriptionRow }>> {
-  try {
-    const existing = await getSubscriptionForApp(dbClient, input.org_uuid, input.app_uuid)
-    if (!existing.success) return existing
-    if (existing.subscription) {
-      return {
-        success: false,
-        message: "This organisation already has a subscription for that app.",
-        status: 409,
-      }
-    }
-
-    const priced = await getPricing(dbClient, input.app_uuid, input.tier)
-    if (!priced.success) return priced
-    if (!priced.pricing) {
-      return {
-        success: false,
-        message: "No pricing is configured for that tier.",
-        status: 400,
-      }
-    }
-
-    let sub: ProviderSubscription
-    try {
-      sub = await provider.createSubscription({
-        customerId: input.customerId,
-        priceId: priced.pricing.provider_price_id,
-        trialDays: input.trialDays,
-        metadata: { org_uuid: input.org_uuid, app_uuid: input.app_uuid },
-        idempotencyKey: `sub:${input.org_uuid}:${input.app_uuid}`,
-      })
-    } catch (error) {
-      return providerError("createSubscription", error)
-    }
-
-    const { rows } = await dbClient.query(
-      `INSERT INTO subscriptions
-         (subscription_uuid, org_uuid, app_uuid, provider, provider_subscription_id,
-          status, tier, current_period_start, current_period_end,
-          cancel_at, canceled_at, trial_end)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       RETURNING ${SUBSCRIPTION_COLUMNS}`,
-      [
-        crypto.randomUUID(),
-        input.org_uuid,
-        input.app_uuid,
-        provider.name,
-        sub.id,
-        sub.status,
-        input.tier,
-        sub.current_period_start,
-        sub.current_period_end,
-        sub.cancel_at,
-        sub.canceled_at,
-        sub.trial_end,
-      ]
-    )
-    return { success: true, subscription: rows[0], status: 201 }
-  } catch (error) {
-    console.error("Error in createSubscription:", error)
-    return {
-      error: true,
-      message: "Could not create subscription.",
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
-  }
-}
-
-/**
- * Changes a subscription's tier (price), with proration semantics chosen by
- * the caller. `prorationBehavior` defaults to the provider's standard
- * `create_prorations`; pass `always_invoice` to charge the upgrade
- * immediately (the "charge now on upgrade" option exposed in the org UI).
- */
-export async function updateSubscription(
-  dbClient: DbClient,
-  provider: BillingProvider,
-  input: {
-    subscription_uuid: string
-    newTier: string
-    prorationBehavior?: ProrationBehavior
-  }
-): Promise<Envelope<{ subscription: SubscriptionRow }>> {
-  try {
-    const current = await getSubscription(dbClient, input.subscription_uuid)
-    if (!current.success) return current
-    if (!current.subscription) {
-      return { success: false, message: "Subscription not found.", status: 404 }
-    }
-    const row = current.subscription
-
-    const priced = await getPricing(dbClient, row.app_uuid, input.newTier)
-    if (!priced.success) return priced
-    if (!priced.pricing) {
-      return {
-        success: false,
-        message: "No pricing is configured for that tier.",
-        status: 400,
-      }
-    }
-
-    let sub: ProviderSubscription
-    try {
-      sub = await provider.updateSubscription(row.provider_subscription_id, {
-        priceId: priced.pricing.provider_price_id,
-        prorationBehavior: input.prorationBehavior,
-      })
-    } catch (error) {
-      return providerError("updateSubscription", error)
-    }
-
-    const { rows } = await dbClient.query(
-      `UPDATE subscriptions
-          SET tier = $1, status = $2, current_period_start = $3,
-              current_period_end = $4, cancel_at = $5, canceled_at = $6,
-              trial_end = $7
-        WHERE subscription_uuid = $8
-        RETURNING ${SUBSCRIPTION_COLUMNS}`,
-      [
-        input.newTier,
-        sub.status,
-        sub.current_period_start,
-        sub.current_period_end,
-        sub.cancel_at,
-        sub.canceled_at,
-        sub.trial_end,
-        input.subscription_uuid,
-      ]
-    )
-    return { success: true, subscription: rows[0], status: 200 }
-  } catch (error) {
-    console.error("Error in updateSubscription:", error)
-    return {
-      error: true,
-      message: "Could not update subscription.",
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
-  }
-}
-
-/**
- * Cancels a subscription, immediately or at period end. Immediate cancellation
- * flips `status` to `canceled` now; end-of-period leaves it active with
- * `cancel_at` set and lets the webhook flip the status when the period closes.
+ * Cancels a subscription at the end of the period already paid for. It stays
+ * active with `cancel_at` set until the webhook says it has ended.
  */
 export async function cancelSubscription(
   dbClient: DbClient,
   provider: BillingProvider,
-  input: { subscription_uuid: string; immediately: boolean }
+  input: { subscription_uuid: string }
 ): Promise<Envelope<{ subscription: SubscriptionRow }>> {
   try {
     const current = await getSubscription(dbClient, input.subscription_uuid)
@@ -858,9 +732,7 @@ export async function cancelSubscription(
 
     let sub: ProviderSubscription
     try {
-      sub = await provider.cancelSubscription(row.provider_subscription_id, {
-        immediately: input.immediately,
-      })
+      sub = await provider.cancelSubscription(row.provider_subscription_id)
     } catch (error) {
       return providerError("cancelSubscription", error)
     }
@@ -881,87 +753,6 @@ export async function cancelSubscription(
       details: error instanceof Error ? error.message : String(error),
       status: 500,
     }
-  }
-}
-
-/**
- * Begins a self-serve subscription by creating a provider-hosted checkout
- * session and returning its URL. The subscription row is NOT created here — it
- * is written when the resulting `checkout.session.completed` /
- * `customer.subscription.created` webhook arrives. Returns 409 if the org
- * already has a subscription for the app.
- */
-export async function startSubscriptionCheckout(
-  dbClient: DbClient,
-  provider: BillingProvider,
-  input: {
-    org_uuid: string
-    app_uuid: string
-    tier: string
-    customerId: string
-    successUrl: string
-    cancelUrl: string
-    trialDays?: number | null
-  }
-): Promise<Envelope<{ checkoutUrl: string; sessionId: string }>> {
-  try {
-    const existing = await getSubscriptionForApp(dbClient, input.org_uuid, input.app_uuid)
-    if (!existing.success) return existing
-    if (existing.subscription) {
-      return {
-        success: false,
-        message: "This organisation already has a subscription for that app.",
-        status: 409,
-      }
-    }
-
-    const priced = await getPricing(dbClient, input.app_uuid, input.tier)
-    if (!priced.success) return priced
-    if (!priced.pricing) {
-      return {
-        success: false,
-        message: "No pricing is configured for that tier.",
-        status: 400,
-      }
-    }
-
-    let session: ProviderCheckoutSession
-    try {
-      session = await provider.createCheckoutSession({
-        customerId: input.customerId,
-        priceId: priced.pricing.provider_price_id,
-        trialDays: input.trialDays,
-        successUrl: input.successUrl,
-        cancelUrl: input.cancelUrl,
-        metadata: {
-          org_uuid: input.org_uuid,
-          app_uuid: input.app_uuid,
-          tier: input.tier,
-        },
-      })
-    } catch (error) {
-      return providerError("startSubscriptionCheckout", error)
-    }
-
-    return {
-      success: true,
-      checkoutUrl: session.url,
-      sessionId: session.id,
-      status: 200,
-    }
-    /* v8 ignore start -- defensive: the awaited reads above (getSubscriptionForApp,
-       getPricing) catch internally and return envelopes, and the only throwing
-       call (the provider) has its own try/catch, so this outer catch cannot be
-       reached in unit context. Kept as a belt-and-suspenders guard. */
-  } catch (error) {
-    console.error("Error in startSubscriptionCheckout:", error)
-    return {
-      error: true,
-      message: "Could not start checkout.",
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
-    /* v8 ignore stop */
   }
 }
 

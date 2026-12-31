@@ -29,6 +29,10 @@ export const onRequestGet: Handler<"org_uuid"> = async (context) => {
   <h3>${escapeHtml(org.org_name)}${org.org_active ? "" : " (disabled)"}</h3>
   <div id="org-message-area" class="result-area spacer-bottom"></div>`
 
+  if (can(orgRoles, "org:entitlements:read")) {
+    html += `\n  <p><a class="btn-safe" href="/organisations/${encodeURIComponent(org_uuid)}/apps">Apps</a></p>`
+  }
+
   if (can(orgRoles, "org:update")) {
     html += `
   <form hx-post="${base}/update" hx-target="#org-message-area" hx-swap="innerHTML" class="grid-container">

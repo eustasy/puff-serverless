@@ -6,38 +6,14 @@
 // Client secrets live in `app_secrets` — see src/app-secrets.ts.
 
 import { generateAppSecret, insertAppSecret, matchAppSecret } from "./app-secrets.js"
+import { dbError } from "./utilities/db-error.js"
 import { runInTransaction } from "./utilities/transaction.js"
 
-/**
- * The four licensing modes an app can declare. `none` skips all license
- * checks; `seat` requires each user/team/org to hold a `license:tier` KV
- * entitlement; `usage` lets any org member through (the app meters usage out
- * of band, the count of users with at least one entitlement row drives the
- * bill); `floating` allocates from a per-org pool of concurrent seats tracked
- * in `app_floating_sessions`.
- */
-export const LICENSING_MODES = ["none", "seat", "usage", "floating"] as const
-export type AppLicensingMode = (typeof LICENSING_MODES)[number]
-
-/**
- * Type guard for user-supplied licensing mode strings.
- */
-export function isAppLicensingMode(value: unknown): value is AppLicensingMode {
-  return typeof value === "string" && (LICENSING_MODES as readonly string[]).includes(value)
-}
-
-/**
- * Reserved KV keys the licensing layer reads. Apps may use any other key
- * freely; the namespace `license:*` and `perm:*` are conventions enforced by
- * the entitlement layer, not the database.
- */
-export const LICENSE_TIER_KEY = "license:tier"
-export const LICENSE_FLOATING_MAX_KEY = "license:floating:max"
-export const LICENSE_TIERS_PREFIX = "license:tiers:"
+/** Key-value names for app permissions: what an app declares, and what an organisation grants. */
 export const LICENSE_PERMS_PREFIX = "license:perms:"
 export const PERM_PREFIX = "perm:"
 
-const APP_COLUMNS = "app_uuid, app_name, client_id, redirect_uris, app_active, app_licensing_mode, app_default_trial_days, app_created_at"
+const APP_COLUMNS = "app_uuid, app_name, client_id, redirect_uris, app_active, app_free, app_default_trial_days, app_created_at"
 
 /**
  * Shared body of {@link readApp} and {@link readAppByClientId}: reads one active
@@ -138,7 +114,7 @@ export async function listApps(dbClient: DbClient): Promise<Envelope<{ apps: App
 export interface AppDetails {
   app_name: string
   redirect_uris: string[]
-  app_licensing_mode: AppLicensingMode
+  app_free: boolean
   app_default_trial_days: number | null
 }
 
@@ -156,9 +132,9 @@ export async function createApp(
     const secret = await generateAppSecret()
     await runInTransaction(dbClient, async () => {
       await dbClient.query(
-        `INSERT INTO apps (app_uuid, app_name, client_id, redirect_uris, app_licensing_mode, app_default_trial_days)
+        `INSERT INTO apps (app_uuid, app_name, client_id, redirect_uris, app_free, app_default_trial_days)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [app_uuid, details.app_name, client_id, details.redirect_uris, details.app_licensing_mode, details.app_default_trial_days]
+        [app_uuid, details.app_name, client_id, details.redirect_uris, details.app_free, details.app_default_trial_days]
       )
       await insertAppSecret(dbClient, app_uuid, "Initial", secret)
     })
@@ -187,9 +163,9 @@ export async function updateApp(dbClient: DbClient, app_uuid: string, details: A
   return await updateAppRow(
     dbClient,
     "updateApp",
-    `UPDATE apps SET app_name = $2, redirect_uris = $3, app_licensing_mode = $4, app_default_trial_days = $5
+    `UPDATE apps SET app_name = $2, redirect_uris = $3, app_free = $4, app_default_trial_days = $5
      WHERE app_uuid = $1`,
-    [app_uuid, details.app_name, details.redirect_uris, details.app_licensing_mode, details.app_default_trial_days]
+    [app_uuid, details.app_name, details.redirect_uris, details.app_free, details.app_default_trial_days]
   )
 }
 
@@ -209,60 +185,6 @@ async function updateAppRow(dbClient: DbClient, label: string, sql: string, valu
   }
 }
 
-function dbError(label: string, message: string, error: unknown): { error: true; message: string; details: string; status: 500 } {
-  console.error(`Error in ${label}:`, error)
-  return { error: true, message, details: error instanceof Error ? error.message : String(error), status: 500 }
-}
-
-/**
- * Shared body of {@link listAppTiers} and {@link listAppPermissions}: reads the
- * `app_key_values` rows an app declares for itself (subject = owner = app) whose
- * key starts with `prefix`, returning each as `{ name, label }` where `name` is
- * the key suffix after the prefix and `label` is the stored value.
- */
-async function listAppLicenseEntries(
-  dbClient: DbClient,
-  app_uuid: string,
-  prefix: string,
-  errorLabel: string,
-  errorMessage: string
-): Promise<Envelope<{ entries: { name: string; label: string }[] }>> {
-  try {
-    const { rows } = await dbClient.query(
-      `SELECT kv_key, kv_value FROM app_key_values WHERE app_uuid = $1 AND owner_app_uuid = $1 AND kv_key LIKE $2 ESCAPE '\\' ORDER BY kv_key ASC`,
-      [app_uuid, `${prefix}%`]
-    )
-    const entries = rows.map((row) => ({
-      name: row.kv_key.slice(prefix.length),
-      label: row.kv_value,
-    }))
-    return { success: true, entries, status: 200 }
-  } catch (error) {
-    console.error(`Error in ${errorLabel}:`, error)
-    return {
-      error: true,
-      message: errorMessage,
-      details: error instanceof Error ? error.message : String(error),
-      status: 500,
-    }
-  }
-}
-
-/**
- * Reads the tiers an app declares for itself. Tiers live in `app_key_values`
- * with the app as both subject and owner, under the `license:tiers:<name>` key
- * convention — the key suffix is the tier identifier (the value users get
- * granted in `license:tier`), the value is the human-readable label or
- * description. Returns an empty list when the app has not declared any.
- */
-export async function listAppTiers(dbClient: DbClient, app_uuid: string): Promise<Envelope<{ tiers: { name: string; label: string }[] }>> {
-  const result = await listAppLicenseEntries(dbClient, app_uuid, LICENSE_TIERS_PREFIX, "listAppTiers", "Could not list app tiers.")
-  if (result.success) {
-    return { success: true, tiers: result.entries, status: 200 }
-  }
-  return result
-}
-
 /**
  * Reads the permission keys an app declares for itself. Apps may publish the
  * full set of `perm:*` keys they recognise so an operator UI can offer them as
@@ -274,15 +196,14 @@ export async function listAppPermissions(
   dbClient: DbClient,
   app_uuid: string
 ): Promise<Envelope<{ perms: { name: string; label: string }[] }>> {
-  const result = await listAppLicenseEntries(
-    dbClient,
-    app_uuid,
-    LICENSE_PERMS_PREFIX,
-    "listAppPermissions",
-    "Could not list app permissions."
-  )
-  if (result.success) {
-    return { success: true, perms: result.entries, status: 200 }
+  try {
+    const { rows } = await dbClient.query(
+      `SELECT kv_key, kv_value FROM app_key_values WHERE app_uuid = $1 AND owner_app_uuid = $1 AND kv_key LIKE $2 ESCAPE '\\' ORDER BY kv_key ASC`,
+      [app_uuid, `${LICENSE_PERMS_PREFIX}%`]
+    )
+    const perms = rows.map((row) => ({ name: row.kv_key.slice(LICENSE_PERMS_PREFIX.length), label: row.kv_value }))
+    return { success: true, perms, status: 200 }
+  } catch (error) {
+    return dbError("listAppPermissions", "Could not list app permissions.", error)
   }
-  return result
 }

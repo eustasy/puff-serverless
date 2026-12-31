@@ -1,9 +1,7 @@
 import { describe, it, expect } from "vitest"
 import {
   createApp,
-  isAppLicensingMode,
   listApps,
-  listAppTiers,
   readApp,
   readAppByClientId,
   readAppForOperator,
@@ -20,24 +18,10 @@ const sampleApp: AppRow = {
   client_id: "cid-1",
   redirect_uris: ["https://app.example/cb"],
   app_active: true,
-  app_licensing_mode: "none",
+  app_free: true,
   app_default_trial_days: null,
   app_created_at: new Date("2026-05-01T00:00:00Z"),
 }
-
-describe("isAppLicensingMode", () => {
-  it("accepts every declared licensing mode", () => {
-    for (const mode of ["none", "seat", "usage", "floating"]) {
-      expect(isAppLicensingMode(mode)).toBe(true)
-    }
-  })
-
-  it("rejects unknown strings and non-strings", () => {
-    expect(isAppLicensingMode("perpetual")).toBe(false)
-    expect(isAppLicensingMode(42)).toBe(false)
-    expect(isAppLicensingMode(null)).toBe(false)
-  })
-})
 
 describe("readApp", () => {
   it("returns the active app row", async () => {
@@ -144,37 +128,10 @@ describe("listApps", () => {
   })
 })
 
-describe("listAppTiers", () => {
-  it("maps the license:tiers: keys to { name, label } entries", async () => {
-    const db = new FakeDb()
-    db.on(/FROM app_key_values/, {
-      rows: [
-        { kv_key: "license:tiers:pro", kv_value: "Pro plan" },
-        { kv_key: "license:tiers:free", kv_value: "Free plan" },
-      ],
-    })
-    const result = await listAppTiers(db.client, "a-1")
-    expect(result).toEqual({
-      success: true,
-      tiers: [
-        { name: "pro", label: "Pro plan" },
-        { name: "free", label: "Free plan" },
-      ],
-      status: 200,
-    })
-  })
-
-  it("propagates a DB error from the shared helper", async () => {
-    const db = new FakeDb()
-    db.on(/FROM app_key_values/, pgError("08006"))
-    expect((await listAppTiers(db.client, "a-1")).status).toBe(500)
-  })
-})
-
 const details = {
   app_name: "Sample",
   redirect_uris: ["https://app.example/cb"],
-  app_licensing_mode: "seat" as const,
+  app_free: false,
   app_default_trial_days: 14,
 }
 
@@ -190,7 +147,7 @@ describe("createApp", () => {
       "INSERT INTO app_secrets",
       "COMMIT",
     ])
-    expect(db.calls[1]!.values).toEqual([result.app_uuid, "Sample", "cid-1", ["https://app.example/cb"], "seat", 14])
+    expect(db.calls[1]!.values).toEqual([result.app_uuid, "Sample", "cid-1", ["https://app.example/cb"], false, 14])
     expect(db.calls[2]!.values.slice(1, 3)).toEqual([result.app_uuid, "Initial"])
     expect(db.calls.flatMap((call) => call.values)).not.toContain(result.plaintext)
   })
@@ -233,7 +190,7 @@ describe("updateApp", () => {
     const db = new FakeDb().on(/UPDATE apps/, { rowCount: 1 })
     expect((await updateApp(db.client, "a-1", details)).status).toBe(200)
     expect(db.calls[0]!.text).not.toMatch(/client_id/)
-    expect(db.calls[0]!.values).toEqual(["a-1", "Sample", ["https://app.example/cb"], "seat", 14])
+    expect(db.calls[0]!.values).toEqual(["a-1", "Sample", ["https://app.example/cb"], false, 14])
   })
 
   it("returns 404 for an unknown app and 500 on a DB error", async () => {
