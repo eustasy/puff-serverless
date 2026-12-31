@@ -183,6 +183,20 @@ echo "<the client secret>" | npx wrangler secret put OAUTH_MICROSOFT_CLIENT_SECR
 
 The per-provider registration walkthrough (which form fields to fill in at GitHub / Google / Microsoft) is in [Operations.md → Adding a federated login provider](Operations.md#adding-a-federated-login-provider).
 
+**Needed to manage apps — operators.** Every `/api/admin/*` endpoint, including those behind the `/admin/apps` pages, is limited to the user UUIDs in `OPERATOR_USER_UUIDS`. Until it is set, they return 503 for everyone. Set it after the first deploy, because each operator needs a Puff account first:
+
+1. Register an account, then look up its UUID:
+
+   ```sql
+   SELECT user_uuid FROM emails WHERE email_address = '<the sign-in email>';
+   ```
+
+2. Set the list, separating several UUIDs with commas. This replaces the existing list and takes effect without a redeploy:
+
+   ```sh
+   npx wrangler secret put OPERATOR_USER_UUIDS
+   ```
+
 ## 5a. Configure billing (Stripe)
 
 Billing is optional at deploy time — skipping this section disables the billing surfaces but does not affect auth, OAuth, or any other feature. Complete it before accepting real subscriptions.
@@ -295,6 +309,7 @@ After the first deploy, verify each surface works end-to-end. The audit log (`au
 
 - **Register a user** → `account.registered` row appears.
 - **Log in** → `account.login.success` row.
+- **Open `/admin/apps` as an operator** → the app list loads. "Admin endpoints are disabled" means `OPERATOR_USER_UUIDS` is not set (see [Push secrets](#5-push-secrets)); "Not authorised" means your UUID is not in it.
 - **Trigger a wrong-password attempt** → `account.login.failed` row with `event_outcome = 'failure'` and `actor_user_uuid = NULL`.
 - **Request a password reset** → email arrives at the verified inbox; the link works.
 - **Enable 2FA** → QR code renders inline (SVG, not a `data:` URL); `account.2fa.setup.verified` row.
